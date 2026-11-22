@@ -1,7 +1,8 @@
 """Consignment management aggregation, filtering, authorization and privacy tests."""
 import pytest
 
-from app.models import Bag, Consignment, FpsLocation, MlsLocation
+from app.extensions import db
+from app.models import Bag, Consignment, FpsLocation, MlsLocation, ReconciliationRecord, User
 from app.services import reports
 
 from conftest import dispatch, receive
@@ -92,6 +93,141 @@ def test_full_received_requires_every_bag_with_confirmed_receipt(app, clients):
     assert summary["status"] == "MATCHED"
     assert summary["received"] == 2
     assert summary["pending"] == 0
+
+
+def test_registered_but_not_dispatched_status(app, clients):
+    response = _register_bulk(clients, 2)
+    consignment = Consignment.query.filter_by(
+        reference=response.get_json()["consignment_ref"]
+    ).one()
+
+    summary = reports.consignment_summary(consignment)
+    assert summary["status"] == "REGISTERED"
+    assert summary["dispatched"] == 0
+    assert summary["received"] == 0
+    assert summary["pending"] == 2
+
+
+def test_fully_dispatched_zero_receipts_is_in_transit(app, clients):
+    response = _register_bulk(clients, 2)
+    bag_ids = _bag_ids(response)
+    consignment = Consignment.query.filter_by(
+        reference=response.get_json()["consignment_ref"]
+    ).one()
+
+    for bag_id in bag_ids:
+        assert dispatch(clients, bag_id, "50.000").status_code == 201
+
+    summary = reports.consignment_summary(consignment)
+    assert summary["status"] == "IN_TRANSIT"
+    assert summary["dispatched"] == 2
+    assert summary["received"] == 0
+    assert summary["pending"] == 2
+    viewer = User.query.filter_by(username="admin").one()
+    cards = reports.consignment_dashboard_summary(viewer)
+    assert cards["in_transit"] == 1
+    assert cards["pending"] == 1
+
+
+def test_partially_received_status_is_in_transit(app, clients):
+    response = _register_bulk(clients, 3)
+    bag_ids = _bag_ids(response)
+    consignment = Consignment.query.filter_by(
+        reference=response.get_json()["consignment_ref"]
+    ).one()
+
+    for bag_id in bag_ids[:2]:
+        assert dispatch(clients, bag_id, "50.000").status_code == 201
+    assert receive(clients, bag_ids[0], "50.000").status_code == 201
+
+    summary = reports.consignment_summary(consignment)
+    assert summary["status"] == "IN_TRANSIT"
+    assert summary["dispatched"] == 2
+    assert summary["received"] == 1
+
+
+def test_fully_received_but_not_reconciled_is_received(app, clients):
+    response = _register_bulk(clients, 2)
+    bag_ids = _bag_ids(response)
+    consignment = Consignment.query.filter_by(
+        reference=response.get_json()["consignment_ref"]
+    ).one()
+
+    for bag_id in bag_ids:
+        assert dispatch(clients, bag_id, "50.000").status_code == 201
+    for bag_id in bag_ids:
+        assert receive(clients, bag_id, "50.000").status_code == 201
+
+    ReconciliationRecord.query.delete()
+    for bag_id in bag_ids:
+        Bag.query.filter_by(bag_id=bag_id).one().status = "RECEIVED"
+    db.session.commit()
+
+    summary = reports.consignment_summary(consignment)
+    assert summary["status"] == "RECEIVED"
+    assert summary["received"] == 2
+    assert summary["pending"] == 0
+    assert summary["matched"] == 0
+    assert summary["flagged"] == 0
+
+
+def test_fully_matched_status(app, clients):
+    response = _register_bulk(clients, 2)
+    bag_ids = _bag_ids(response)
+    consignment = Consignment.query.filter_by(
+        reference=response.get_json()["consignment_ref"]
+    ).one()
+
+    for bag_id in bag_ids:
+        assert dispatch(clients, bag_id, "50.000").status_code == 201
+        assert receive(clients, bag_id, "50.000").status_code == 201
+
+    summary = reports.consignment_summary(consignment)
+    assert summary["status"] == "MATCHED"
+    assert summary["received"] == 2
+    assert summary["matched"] == 2
+    assert summary["flagged"] == 0
+
+
+def test_one_flagged_bag_takes_precedence(app, clients):
+    response = _register_bulk(clients, 2)
+    bag_ids = _bag_ids(response)
+    consignment = Consignment.query.filter_by(
+        reference=response.get_json()["consignment_ref"]
+    ).one()
+
+    for bag_id in bag_ids:
+        assert dispatch(clients, bag_id, "50.000").status_code == 201
+    assert receive(clients, bag_ids[0], "50.000").status_code == 201
+    assert receive(clients, bag_ids[1], "47.000").status_code == 201
+
+    summary = reports.consignment_summary(consignment)
+    assert summary["status"] == "FLAGGED"
+    assert summary["matched"] == 1
+    assert summary["flagged"] == 1
+
+
+def test_empty_consignment_is_pending(app):
+    creator = User.query.filter_by(username="admin").one()
+    mls = MlsLocation.query.first()
+    fps = FpsLocation.query.first()
+    consignment = Consignment(
+        code="CONS-EMPTYTEST0001",
+        reference="CNS-EMPTYTEST0001",
+        mls_id=mls.id,
+        fps_id=fps.id,
+        created_by=creator.id,
+    )
+    db.session.add(consignment)
+    db.session.commit()
+
+    summary = reports.consignment_summary(consignment)
+    assert summary["total"] == 0
+    assert summary["status"] == "PENDING"
+    assert summary["pending"] == 0
+    cards = reports.consignment_dashboard_summary(creator)
+    assert cards["total"] == 1
+    assert cards["pending"] == 1
 
 
 @pytest.mark.parametrize("role,expected", [

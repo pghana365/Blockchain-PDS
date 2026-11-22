@@ -115,7 +115,7 @@ def consignment_summary(consignment):
             receipt_times.append(receipt.received_at)
 
         reconciliation = reconciliation_by_bag.get(bag.id)
-        if reconciliation is not None:
+        if receipt is not None and receipt.tx_id and reconciliation is not None:
             if reconciliation.status == STATUS_MATCHED:
                 matched += 1
             elif reconciliation.status == STATUS_FLAGGED:
@@ -126,8 +126,8 @@ def consignment_summary(consignment):
     elif flagged:
         status = "FLAGGED"
     elif received == total:
-        status = "MATCHED" if matched == total else ("RECEIVED" if matched == 0 else "RECEIVED")
-    elif dispatched or received:
+        status = "MATCHED" if matched == total else "RECEIVED"
+    elif dispatched > 0 or received > 0:
         status = "IN_TRANSIT"
     else:
         status = "REGISTERED"
@@ -204,7 +204,8 @@ def consignment_dashboard_summary(viewer):
         "in_transit": sum(row["status"] == "IN_TRANSIT" for row in rows),
         "fully_received": sum(row["status"] in ("RECEIVED", "MATCHED", "FLAGGED")
                               and row["received"] == row["total"] and row["total"] > 0 for row in rows),
-        "pending": sum(row["pending"] > 0 for row in rows),
+        "pending": sum(row["status"] in ("PENDING", "REGISTERED", "IN_TRANSIT", "RECEIVED")
+                       for row in rows),
         "flagged": sum(row["flagged"] > 0 for row in rows),
     }
 
