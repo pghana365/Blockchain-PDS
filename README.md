@@ -16,13 +16,14 @@ Python Flask + SQLAlchemy + Alembic · MySQL 8 · Bootstrap 5 + vanilla JS · js
 Full instructions: **[docs/setup-guide.md](docs/setup-guide.md)** · design and data placement: **[docs/architecture.md](docs/architecture.md)**.
 
 ```bash
-# Ubuntu (WSL2) - once
-ln -sfn "/mnt/c/Users/pghan/Documents/Github/Blockchain PDS" ~/pds
+# Ubuntu (WSL2) - once; first cd to the extracted project folder under /mnt/<drive>/...
+cd "/mnt/c/path/to/Blockchain PDS"  # replace with the actual WSL path; use /mnt/d/... if extracted on D:
+ln -sfn "$PWD" ~/pds
 bash ~/pds/fabric/scripts/install-fabric.sh
 bash ~/pds/fabric/scripts/reset-fabric.sh        # network + channel + chaincode + identities
 ```
 ```powershell
-# Windows PowerShell, in the project folder - once
+# Windows PowerShell, from the extracted project root - once
 python scripts\make_env.py
 python -m venv backend\.venv ; backend\.venv\Scripts\pip install -r backend\requirements.txt
 cd fabric-gateway ; npm install ; cd ..

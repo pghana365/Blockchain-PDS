@@ -1,7 +1,6 @@
 # Setup guide (Windows 10/11 + WSL2 Ubuntu + Docker Desktop)
 
-Project folder used in this guide: `C:\Users\pghan\Documents\Github\Blockchain PDS`
-(inside Ubuntu it is the symlink `~/pds`). Windows commands are **PowerShell**, Ubuntu commands are marked **Ubuntu**.
+Extract the ZIP to a folder of your choice. Run Windows commands from that project root in **PowerShell**. In Ubuntu/WSL2, access the same folder under `/mnt/<drive>/...` (for example, `C:\Projects\Blockchain PDS` becomes `/mnt/c/Projects/Blockchain PDS`) and quote paths that contain spaces.
 
 For a clean handoff, create the ZIP with `powershell -ExecutionPolicy Bypass -File scripts\package-submission.ps1` from the project root. Do not send the working folder as-is: it contains local `.env` credentials, Fabric wallet identities, and installed dependencies. The archive keeps the source and `.env.example`; follow this guide to install dependencies and create fresh local configuration.
 
@@ -29,15 +28,15 @@ Docker Desktop -> Settings -> Resources -> WSL integration -> turn on **Ubuntu**
 ## 1. One-time installation
 
 ```bash
-# Ubuntu - link the Windows folder (space-free path) and install Fabric 2.5.16 (large download)
-ln -sfn "/mnt/c/Users/pghan/Documents/Github/Blockchain PDS" ~/pds
+# Ubuntu - replace this example with the WSL path to the folder where you extracted the ZIP
+cd "/mnt/c/path/to/Blockchain PDS"
+ln -sfn "$PWD" ~/pds
 bash ~/pds/fabric/scripts/install-fabric.sh
 # if a download was interrupted (e.g. "Connection reset"), run:  bash ~/pds/fabric/scripts/install-fabric-retry.sh
 ```
 
 ```powershell
-# Windows - project root
-cd "C:\Users\pghan\Documents\Github\Blockchain PDS"
+# Windows PowerShell - run from the extracted project root
 python scripts\make_env.py                     # creates .env with random secrets (never commit it)
 python -m venv backend\.venv
 backend\.venv\Scripts\pip install -r backend\requirements.txt
