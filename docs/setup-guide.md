@@ -3,6 +3,8 @@
 Project folder used in this guide: `C:\Users\pghan\Documents\Github\Blockchain PDS`
 (inside Ubuntu it is the symlink `~/pds`). Windows commands are **PowerShell**, Ubuntu commands are marked **Ubuntu**.
 
+For a clean handoff, create the ZIP with `powershell -ExecutionPolicy Bypass -File scripts\package-submission.ps1` from the project root. Do not send the working folder as-is: it contains local `.env` credentials, Fabric wallet identities, and installed dependencies. The archive keeps the source and `.env.example`; follow this guide to install dependencies and create fresh local configuration.
+
 ## 0. Prerequisites
 
 | Tool | Where | Check |
@@ -91,11 +93,20 @@ Open <http://localhost:5000>. Check everything: `backend\.venv\Scripts\python sc
 ## 5. Tests
 
 ```powershell
-cd backend ; .venv\Scripts\python -m pytest -q                 # 82 backend tests (SQLite + fake ledger; 2 need the docker MySQL running)
-cd fabric\chaincode\pds-contract ; npm test                    # 13 chaincode tests (fake ledger stub)
-cd fabric-gateway ; node src\smoke-test.js                     # live Fabric test through the Gateway SDK (needs network)
-backend\.venv\Scripts\python scripts\e2e_demo.py --bag BAG-0001   # full scenario over HTTP on the running stack
+# Run from the project root.
+Push-Location backend
+try { .\.venv\Scripts\python -m pytest -q } finally { Pop-Location }
+
+Push-Location fabric\chaincode\pds-contract
+try { npm test } finally { Pop-Location }                        # 13 chaincode tests (fake ledger stub)
+
+Push-Location fabric-gateway
+try { node src\smoke-test.js } finally { Pop-Location }           # live Fabric test (needs network)
+
+backend\.venv\Scripts\python scripts\e2e_demo.py --bag BAG-9001   # full scenario over HTTP (needs running stack)
 ```
+
+The backend suite currently contains 159 tests, including 23 consignment tests and four MySQL concurrency tests. The MySQL concurrency tests require the local Docker MySQL service; the full suite passed with MySQL available. The chaincode tests use a fake ledger stub and do not replace the live-network smoke or end-to-end checks.
 
 ## 6. Demo script (the scenario from the brief)
 

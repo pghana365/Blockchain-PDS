@@ -60,10 +60,12 @@ docs/               architecture.md, setup-guide.md
 
 | Suite | Command | Result at last run |
 |---|---|---|
-| Backend: required scenarios, security, page rendering, reliability/recovery, dashboard counters, consignment tracking, bulk registration, privacy and RBAC | `cd backend ; .venv\Scripts\python -m pytest -q` | **152 passed** in the latest run (SQLite + in-memory fake ledger; MySQL concurrency tests run when the test database is available) |
+| Backend: required scenarios, security, page rendering, reliability/recovery, dashboard counters, consignment tracking, bulk registration, privacy and RBAC | `cd backend ; .venv\Scripts\python -m pytest -q` | **159 passed** in the latest verified run (SQLite + in-memory fake ledger; includes MySQL concurrency tests) |
 | Chaincode | `cd fabric\chaincode\pds-contract ; npm test` | **13 passed** (fake ledger stub, not a network) |
 | Live Fabric via Gateway SDK | `cd fabric-gateway ; node src\smoke-test.js` | needs the running network; last run before the latest changes |
 | Full scenario on the running stack (real Fabric) | `backend\.venv\Scripts\python scripts\e2e_demo.py --bag BAG-9001` | 23/23 checks (run on the latest code) |
+
+The backend total is **159 tests**; this includes the 23 consignment tests and four MySQL concurrency tests. The four MySQL tests run only when the local MySQL test database is available.
 
 There is **no automated real-Fabric test inside `pytest`**. Real-network behaviour (including a transaction whose commit status is
 unknown) was verified by running scripts against the live network; see `docs/architecture.md` section 5b.
@@ -91,6 +93,16 @@ The application is implemented and tested against the project requirements:
 
 See [docs/setup-guide.md](docs/setup-guide.md) for the complete Windows,
 WSL2, Docker, Fabric, database, and application startup procedure.
+
+## Create a submission ZIP
+
+From the project root, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-submission.ps1
+```
+
+The script writes `Blockchain PDS-submission.zip` next to the project folder. It includes the source, documentation, lockfiles, and `.env.example`, while excluding `.env`, Fabric wallet credentials, virtual environments, `node_modules`, and local caches. Do not zip the working folder manually. Your instructor will need the prerequisites and setup steps in [docs/setup-guide.md](docs/setup-guide.md); the Fabric test-network is installed separately in WSL2.
 
 ## Security notes
 
