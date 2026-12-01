@@ -102,9 +102,15 @@
       </div>
       <p class="mb-0 mt-3">{{ r.message }}</p>
       {% if r.chain_status != 'CONFIRMED' %}
-        <p class="mb-0 mt-2 small"><strong>Blockchain sync pending</strong> for the reconciliation record.
-          {% if current_user.is_admin %}<button id="retry-sync" type="button" class="btn btn-sm btn-dark ms-2">Retry sync</button>{% endif %}</p>
+        <p class="mb-0 mt-2 small"><strong>Blockchain sync pending</strong> for the reconciliation record.</p>
       {% endif %}
+    </div>
+    {% endif %}
+
+    {% if current_user.is_admin and bag.reconciliation_sync_pending %}
+    <div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2" role="status">
+      <span>A reconciliation record is awaiting blockchain confirmation.</span>
+      <button id="retry-sync" type="button" class="btn btn-sm btn-dark">Retry sync</button>
     </div>
     {% endif %}
 

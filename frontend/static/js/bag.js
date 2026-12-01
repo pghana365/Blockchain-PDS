@@ -98,8 +98,17 @@
     const retry = document.getElementById('retry-sync');
     if (retry) {
       retry.addEventListener('click', async () => {
-        try { await api('POST', '/api/admin/bags/' + encodeURIComponent(bagId) + '/retry-chain-sync'); flash('success', 'Reconciliation written to the blockchain.'); location.reload(); }
+        retry.disabled = true;
+        try {
+          const d = await api('POST', '/api/admin/bags/' + encodeURIComponent(bagId) + '/retry-chain-sync');
+          flash(d.outcome === 'CONFIRMED' ? 'success' : 'warning',
+            d.outcome === 'CONFIRMED'
+              ? 'Reconciliation written to the blockchain.'
+              : 'Blockchain has not confirmed the reconciliation yet. Check the ledger and retry later.');
+          location.reload();
+        }
         catch (e) { window.alert(e.message); }
+        finally { retry.disabled = false; }
       });
     }
   });

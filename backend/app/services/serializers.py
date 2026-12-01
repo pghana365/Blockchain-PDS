@@ -6,7 +6,7 @@ reconciliation results.
 """
 from datetime import timedelta
 
-from ..models import BlockchainTransaction, Correction
+from ..models import BlockchainTransaction, Correction, ReconciliationRecord
 from ..models.constants import (FPS_RECEIPT_CORRECTION_MINUTES, STATUS_FLAGGED, STATUS_IN_TRANSIT,
                                 STATUS_MATCHED, STATUS_RECEIVED, STATUS_REGISTERED)
 from . import access, locations
@@ -106,6 +106,10 @@ def bag_view(user, bag, with_transactions=True):
             "chain_status": c.chain_status, "chain_tx_id": c.chain_tx_id,
             "message": FLAG_MESSAGE if c.status == STATUS_FLAGGED else MATCH_MESSAGE,
         }
+    if user.is_admin:
+        reconciliation = ReconciliationRecord.query.filter_by(bag_pk=bag.id).first()
+        v["reconciliation_sync_pending"] = bool(
+            reconciliation and reconciliation.chain_status != "CONFIRMED")
 
     if with_transactions and (user.is_admin or user.is_auditor):
         txs = (BlockchainTransaction.query.filter_by(bag_pk=bag.id, status="COMMITTED")

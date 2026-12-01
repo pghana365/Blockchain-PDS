@@ -254,3 +254,18 @@ def test_13_only_auditor_sees_reconciliation_report(app, clients, bag):
         assert clients[who].get("/reports/discrepancies").status_code == 403
     auditor = clients["auditor"].get(f"/api/bags/{bag}").get_json()
     assert auditor["status"] == "FLAGGED" and auditor["reconciliation"]["status"] == "FLAGGED"
+
+
+def test_admin_can_retry_reconciliation_sync_without_report_details(app, clients, bag):
+    dispatch(clients, bag, "50.5")
+    receive(clients, bag, "47.5")
+    reconciliation = ReconciliationRecord.query.one()
+    reconciliation.chain_status = "PENDING"
+    db.session.commit()
+
+    view = clients["admin"].get(f"/api/bags/{bag}").get_json()
+    assert view["reconciliation_sync_pending"] is True
+    assert "reconciliation" not in view
+    page = clients["admin"].get(f"/b/{bag}").get_data(as_text=True)
+    assert "Retry sync" in page
+    assert "Reconciliation result" not in page and "DISCREPANCY FLAGGED" not in page
