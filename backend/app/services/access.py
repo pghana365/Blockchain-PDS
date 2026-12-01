@@ -1,15 +1,13 @@
 """Central authorisation rules for bag data.
 
-BLIND VERIFICATION lives here (and in the SQL scoping below), NOT in HTML/JS:
-an FPS operator can only obtain the MLS dispatch weight, the difference or the
-reconciliation result AFTER their own receipt for that bag exists in the database.
-
-For FPS users the weight rows are not even SELECTed unless the rule allows it:
-existence checks use ID-only queries, and the `visible_*` functions are the only
-way API code obtains a record containing a weight.
+FPS users can only load their own receipt weight, MLS users only their dispatch
+weight, and reconciliation data is restricted to auditors. The `visible_*`
+functions are the only way API code obtains weight or result records.
 """
 from ..extensions import db
-from ..models import Bag, DispatchRecord, ReceiptRecord, ReconciliationRecord
+from ..models import (Bag, BlockchainTransaction, DispatchRecord, ReceiptAmendment, ReceiptRecord,
+                      ReconciliationRecord)
+from ..models.constants import FPS_RECEIPT_CORRECTION_MINUTES, utcnow
 
 
 def _exists(model, bag_pk: int, *extra) -> bool:
@@ -25,14 +23,6 @@ def has_receipt(bag) -> bool:
     return _exists(ReceiptRecord, bag.id)
 
 
-def has_confirmed_receipt(bag) -> bool:
-    """The receipt is confirmed on the ledger (tx_id is only filled in after confirmation).
-
-    The blind rule uses THIS, not has_receipt: if a pending receipt later failed and was undone,
-    the FPS must not already have seen the MLS weight."""
-    return _exists(ReceiptRecord, bag.id, ReceiptRecord.tx_id.isnot(None))
-
-
 def can_view_bag(user, bag) -> bool:
     if user.is_admin or user.is_auditor:
         return True
@@ -46,21 +36,15 @@ def can_view_bag(user, bag) -> bool:
 def can_view_dispatch_weight(user, bag) -> bool:
     if not can_view_bag(user, bag):
         return False
-    if user.is_fps:
-        return has_confirmed_receipt(bag)  # blind rule: only after this FPS's own receipt is confirmed
-    return True
+    return user.is_auditor or (user.is_mls and bag.mls_id == user.mls_location_id)
 
 
 def can_view_receipt_weight(user, bag) -> bool:
-    return can_view_bag(user, bag)
+    return can_view_bag(user, bag) and (user.is_fps or user.is_auditor)
 
 
 def can_view_reconciliation(user, bag) -> bool:
-    if not can_view_bag(user, bag):
-        return False
-    if user.is_fps:
-        return has_confirmed_receipt(bag)
-    return True
+    return bool(user.is_auditor and can_view_bag(user, bag))
 
 
 def visible_dispatch(user, bag):
@@ -73,6 +57,28 @@ def visible_receipt(user, bag):
     if not can_view_receipt_weight(user, bag):
         return None
     return ReceiptRecord.query.filter_by(bag_pk=bag.id).first()
+
+
+def latest_receipt_amendment(bag):
+    return (ReceiptAmendment.query.filter_by(bag_pk=bag.id)
+            .filter(ReceiptAmendment.tx_id.isnot(None))
+            .order_by(ReceiptAmendment.id.desc()).first())
+
+
+def effective_receipt(bag):
+    return latest_receipt_amendment(bag) or ReceiptRecord.query.filter_by(bag_pk=bag.id).first()
+
+
+def can_correct_receipt(user, bag) -> bool:
+    if not user.is_fps or not can_view_bag(user, bag) or bag.fps_id != user.fps_location_id:
+        return False
+    receipt = ReceiptRecord.query.filter_by(bag_pk=bag.id).first()
+    if receipt is None or receipt.tx_id is None:
+        return False
+    if BlockchainTransaction.query.filter_by(bag_pk=bag.id, status="PENDING").first():
+        return False
+    elapsed = (utcnow() - receipt.received_at).total_seconds()
+    return 0 <= elapsed < FPS_RECEIPT_CORRECTION_MINUTES * 60
 
 
 def visible_reconciliation(user, bag):

@@ -2,7 +2,7 @@ from flask import Blueprint, jsonify
 from flask_login import current_user
 
 from ..middleware.auth import roles_required
-from ..models import Bag, DispatchRecord, ReceiptRecord, ReconciliationRecord
+from ..models import Bag, DispatchRecord, ReceiptAmendment, ReceiptRecord, ReconciliationRecord
 from ..models.constants import ROLE_ADMIN, ROLE_AUDITOR
 from ..services import audit, workflow
 from ..services.ledger import chain_evaluate, commitment, fmt_weight
@@ -12,7 +12,7 @@ bp = Blueprint("api_audit", __name__, url_prefix="/api/audit")
 
 
 @bp.get("/bags/<bag_id>/verify")
-@roles_required(ROLE_ADMIN, ROLE_AUDITOR)
+@roles_required(ROLE_AUDITOR)
 @api_guard
 def verify_bag(bag_id):
     """Cross-check MySQL against the Fabric ledger.
@@ -45,19 +45,38 @@ def verify_bag(bag_id):
         add("Dispatch record present in MySQL", False, "ledger has a dispatch but the database does not")
 
     r = ReceiptRecord.query.filter_by(bag_pk=bag.id).first()
+    amendments = (ReceiptAmendment.query.filter_by(bag_pk=bag.id).filter(ReceiptAmendment.tx_id.isnot(None))
+                  .order_by(ReceiptAmendment.id.asc()).all())
     if r:
         local = commitment(bag_id, r.weight_kg, r.salt)
         add("Receipt weight in MySQL matches stored commitment", local == r.commitment)
-        add("Receipt commitment matches ledger", local == chain.get("receiptCommitment"),
-            "weight unchanged since receipt" if local == chain.get("receiptCommitment") else "MISMATCH - record altered?")
         add("Receipt tx id matches ledger", r.tx_id == chain.get("receiptTxId"))
+        prior = r.commitment
+        onchain_amendments = chain.get("receiptAmendments", [])
+        add("Amendment count matches ledger", len(amendments) == len(onchain_amendments))
+        for index, amendment in enumerate(amendments):
+            amended_commitment = commitment(bag_id, amendment.weight_kg, amendment.salt)
+            onchain = onchain_amendments[index] if index < len(onchain_amendments) else {}
+            add(f"Receipt amendment {index + 1} matches stored commitment",
+                amended_commitment == amendment.commitment)
+            add(f"Receipt amendment {index + 1} matches ledger history",
+                onchain.get("previousCommitment") == prior
+                and onchain.get("commitment") == amended_commitment
+                and onchain.get("txId") == amendment.tx_id)
+            prior = amendment.commitment
+        current_tx = amendments[-1].tx_id if amendments else r.tx_id
+        ledger_tx = chain.get("receiptCorrectionTxId") if amendments else chain.get("receiptTxId")
+        add("Current receipt commitment matches ledger", prior == chain.get("receiptCommitment"),
+            "latest receipt value agrees with the current ledger commitment")
+        add("Current receipt transaction matches ledger", current_tx == ledger_tx)
     elif chain.get("receiptCommitment"):
         add("Receipt record present in MySQL", False, "ledger has a receipt but the database does not")
 
     c = ReconciliationRecord.query.filter_by(bag_pk=bag.id).first()
     onchain = chain.get("reconciliation")
     if c and d and r:
-        diff = abs(d.weight_kg - r.weight_kg)
+        effective = amendments[-1] if amendments else r
+        diff = abs(d.weight_kg - effective.weight_kg)
         add("Recomputed difference matches stored difference", fmt_weight(diff) == fmt_weight(c.difference_kg))
         if onchain:
             add("Result matches ledger", onchain["result"] == c.status and onchain["differenceKg"] == fmt_weight(c.difference_kg),
@@ -70,7 +89,7 @@ def verify_bag(bag_id):
 
 
 @bp.get("/bags/<bag_id>/chain-history")
-@roles_required(ROLE_ADMIN, ROLE_AUDITOR)
+@roles_required(ROLE_AUDITOR)
 @api_guard
 def chain_history(bag_id):
     bag_id = workflow.normalize_bag_id(bag_id)

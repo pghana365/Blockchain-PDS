@@ -1,6 +1,7 @@
 import itertools
 import os
 import sys
+from datetime import datetime, timezone
 
 import pytest
 
@@ -53,7 +54,14 @@ class FakeLedger:
         elif function == "DispatchBag":
             self.chain[args[0]].update(status="IN_TRANSIT", dispatchCommitment=args[1], dispatchTxId=tx)
         elif function == "ReceiveBag":
-            self.chain[args[0]].update(status="RECEIVED", receiptCommitment=args[1], receiptTxId=tx)
+            self.chain[args[0]].update(status="RECEIVED", receiptCommitment=args[1], receiptTxId=tx,
+                                       receivedAt=datetime.now(timezone.utc).isoformat())
+        elif function == "AmendReceipt":
+            bag = self.chain[args[0]]
+            amendments = bag.setdefault("receiptAmendments", [])
+            amendments.append({"previousCommitment": bag["receiptCommitment"], "commitment": args[1], "txId": tx})
+            bag.update(status="RECEIVED", receiptCommitment=args[1], receiptCorrectionTxId=tx)
+            bag.pop("reconciliation", None)
         elif function == "RecordReconciliation":
             self.chain[args[0]]["status"] = args[1]
             self.chain[args[0]]["reconciliation"] = {"result": args[1], "differenceKg": args[2],
@@ -110,7 +118,7 @@ class FakeLedger:
     def evaluate(self, identity, function, args):
         if self.unreachable:
             raise LedgerError("gateway unavailable", 503)
-        if function == "GetBagStatus":
+        if function in ("GetBagStatus", "GetBagWorkflowState"):
             if args[0] not in self.chain:
                 raise LedgerError(f"chaincode response 500, BAG_NOT_FOUND: {args[0]}", 502)
             return {"result": dict(self.chain[args[0]])}

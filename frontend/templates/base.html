@@ -28,7 +28,9 @@
       <a class="nav-item {{ 'active' if ep == 'pages.scan' }}" href="{{ url_for('pages.scan') }}">Scan QR code</a>
       {% if current_user.is_admin or current_user.is_auditor %}
         <div class="nav-label">Records</div>
+        {% if current_user.is_auditor %}
         <a class="nav-item {{ 'active' if ep == 'pages.discrepancies' }}" href="{{ url_for('pages.discrepancies') }}">Discrepancy report</a>
+        {% endif %}
         <a class="nav-item {{ 'active' if ep == 'pages.transactions' }}" href="{{ url_for('pages.transactions') }}">Transaction history</a>
         <a class="nav-item {{ 'active' if ep == 'pages.audit_logs' }}" href="{{ url_for('pages.audit_logs') }}">Audit log</a>
         {% if current_user.is_auditor %}

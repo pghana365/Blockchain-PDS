@@ -7,7 +7,7 @@
   {{ stat('In transit', summary.in_transit) }}
   {{ stat('Fully received', summary.fully_received, 'good') }}
   {{ stat('Pending', summary.pending) }}
-  {{ stat('Flagged', summary.flagged, 'bad') }}
+  {% if current_user.is_auditor %}{{ stat('Flagged', summary.flagged, 'bad') }}{% endif %}
 </div>
 
 <div class="card mb-3">
@@ -31,7 +31,7 @@
   <div class="card-header d-flex justify-content-between"><span>Consignments</span><span class="text-muted small">{{ rows|length }} result(s)</span></div>
   <div class="table-responsive">
     <table class="table table-hover mb-0">
-      <thead><tr><th>Reference</th>{% if current_user.is_admin or current_user.is_auditor %}<th>Origin</th><th>Destination</th>{% endif %}<th>Bags</th><th>Dispatched</th><th>Received</th><th>Pending</th><th>Matched</th><th>Flagged</th><th>Status</th><th>Latest activity</th><th></th></tr></thead>
+      <thead><tr><th>Reference</th>{% if current_user.is_admin or current_user.is_auditor %}<th>Origin</th><th>Destination</th>{% endif %}<th>Bags</th><th>Dispatched</th><th>Received</th><th>Pending</th>{% if current_user.is_auditor %}<th>Matched</th><th>Flagged</th>{% endif %}<th>Status</th><th>Latest activity</th><th></th></tr></thead>
       <tbody>
       {% for row in rows %}
         <tr>
@@ -40,13 +40,13 @@
           <td><span class="mono">{{ row.origin.shop_code }}</span><div class="text-muted small">{{ row.origin.name }}</div></td>
           <td><span class="mono">{{ row.destination.shop_code }}</span><div class="text-muted small">{{ row.destination.name }}</div></td>
           {% endif %}
-          <td>{{ row.total }}</td><td>{{ row.dispatched }}</td><td>{{ row.received }}</td><td>{{ row.pending }}</td><td>{{ row.matched }}</td><td>{{ row.flagged }}</td>
+          <td>{{ row.total }}</td><td>{{ row.dispatched }}</td><td>{{ row.received }}</td><td>{{ row.pending }}</td>{% if current_user.is_auditor %}<td>{{ row.matched }}</td><td>{{ row.flagged }}</td>{% endif %}
           <td>{{ badge(row.status) }}</td>
           <td class="small">{{ row.latest_receipt_at|dt if row.latest_receipt_at else (row.dispatch_at|dt if row.dispatch_at else row.created_at|dt) }}</td>
           <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('pages.consignment_detail', reference=row.reference) }}">Track</a></td>
         </tr>
       {% else %}
-        <tr><td colspan="{{ 12 if current_user.is_admin or current_user.is_auditor else 10 }}" class="text-center text-muted py-4">No consignments match your search.</td></tr>
+        <tr><td colspan="{{ (12 if current_user.is_admin or current_user.is_auditor else 10) if current_user.is_auditor else (10 if current_user.is_admin else 8) }}" class="text-center text-muted py-4">No consignments match your search.</td></tr>
       {% endfor %}
       </tbody>
     </table>

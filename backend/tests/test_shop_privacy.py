@@ -122,11 +122,12 @@ def test_records_drop_the_other_partys_operator(app, clients, bag, shops):
     dispatch(clients, bag, "50.000")
     receive(clients, bag, "49.900")                                          # within tolerance: MATCHED
     fps_json = clients["fps1"].get(f"/api/bags/{bag}").get_json()
-    assert fps_json["status"] == "MATCHED" and fps_json["dispatch"]["weight_kg"] == "50.000"
-    assert not {"operator", "operator_username", "shop"} & set(fps_json["dispatch"])
+    assert fps_json["status"] == "RECEIVED" and fps_json["receipt"]["weight_kg"] == "49.900"
+    assert "dispatch" not in fps_json and "reconciliation" not in fps_json
     mls_json = clients["mls1"].get(f"/api/bags/{bag}").get_json()
-    assert mls_json["receipt"]["weight_kg"] == "49.900"
-    assert not {"operator", "operator_username", "shop"} & set(mls_json["receipt"])
+    assert "receipt" not in mls_json and "reconciliation" not in mls_json
+    auditor_json = clients["auditor"].get(f"/api/bags/{bag}").get_json()
+    assert auditor_json["reconciliation"]["status"] == "MATCHED"
 
 
 def test_foreign_bags_and_ids_reveal_nothing(app, clients, bag, shops):

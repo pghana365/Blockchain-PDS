@@ -54,7 +54,7 @@ def test_crash_after_ledger_commit_is_recovered_without_duplicates(app, clients,
     assert ops()[-1].function == "ReceiveBag" and ops()[-1].status == "PENDING"
     assert ledger.chain[bag]["status"] == "RECEIVED"
 
-    # While the receipt is unconfirmed the blind rule still hides the MLS weight from the FPS
+    # While the receipt is unconfirmed, weight data remains hidden from the FPS.
     from app.models import User
     from app.services import access
     fps_user = User.query.filter_by(username="fps01.operator").one()
@@ -62,7 +62,10 @@ def test_crash_after_ledger_commit_is_recovered_without_duplicates(app, clients,
 
     # Viewing the bag settles the operation against the ledger: receipt + reconciliation, once
     d = clients["fps1"].get(f"/api/bags/{bag}").get_json()
-    assert d["reconciliation"]["status"] == "FLAGGED" and d["receipt"]["weight_kg"] == "47.500"
+    assert d["status"] == "RECEIVED" and d["receipt"]["weight_kg"] == "47.500"
+    assert "dispatch" not in d and "reconciliation" not in d
+    auditor_view = clients["auditor"].get(f"/api/bags/{bag}").get_json()
+    assert auditor_view["reconciliation"]["status"] == "FLAGGED"
     assert ReceiptRecord.query.count() == 1 and ReconciliationRecord.query.count() == 1
     assert ReceiptRecord.query.one().tx_id
     assert [o.status for o in ops() if o.function == "ReceiveBag"] == ["COMMITTED"]
@@ -125,7 +128,8 @@ def test_blind_rule_holds_while_receipt_is_unconfirmed(app, clients, bag, ledger
     assert receive(clients, bag, "50.5").status_code == 409
     ledger.commit_pending()                                              # block arrives
     d = clients["fps1"].get(f"/api/bags/{bag}").get_json()
-    assert d["dispatch"]["weight_kg"] == "50.500" and d["reconciliation"]["status"] == "FLAGGED"
+    assert d["status"] == "RECEIVED" and "dispatch" not in d and "reconciliation" not in d
+    assert clients["auditor"].get(f"/api/bags/{bag}").get_json()["reconciliation"]["status"] == "FLAGGED"
 
 
 # =========================================================== PHASE 3 - ambiguous Fabric outcomes
@@ -333,17 +337,17 @@ def test_mls_counters_do_not_depend_on_the_list_filter(app, clients):
     # ids[0] FLAGGED, ids[1] IN_TRANSIT, ids[2] and ids[3] REGISTERED
     dispatch(clients, ids[0], "50.5"); receive(clients, ids[0], "47.5")
     dispatch(clients, ids[1], "50")
-    expected = {"Awaiting dispatch": 2, "In transit": 1, "Flagged": 1}
+    expected = {"Awaiting dispatch": 2, "In transit": 1}
 
     for flt in ("", "?status=FLAGGED", "?status=REGISTERED", "?status=IN_TRANSIT", "?status=MATCHED", "?status=RECEIVED"):
         html = clients["mls1"].get("/dashboard" + flt).get_data(as_text=True)
         assert _counters(html) == expected, flt
-    # the filter still filters the table
+    # reconciliation labels and filters are no longer available to the MLS.
     flagged = clients["mls1"].get("/dashboard?status=FLAGGED").get_data(as_text=True)
-    assert ids[0] in flagged and ids[2] not in flagged
+    assert ids[0] not in flagged and ids[2] not in flagged
     # location restriction unchanged: MLS-02 sees only its own bag and its own counters
     html2 = clients["mls2"].get("/dashboard?status=FLAGGED").get_data(as_text=True)
-    assert _counters(html2) == {"Awaiting dispatch": 1, "In transit": 0, "Flagged": 0}
+    assert _counters(html2) == {"Awaiting dispatch": 1, "In transit": 0}
     assert other in clients["mls2"].get("/dashboard").get_data(as_text=True)
     assert ids[0] not in clients["mls2"].get("/dashboard").get_data(as_text=True)
 

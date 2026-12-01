@@ -2,8 +2,8 @@
 
 Tracks individual rice bags from **Mandal Level Stock point (MLS, one per mandal) -> Fair Price Shop (FPS, a village or ward ration shop)**.
 Each bag has one permanent QR code. The MLS records the gross weight at dispatch; the FPS independently records its own gross
-weight **without being able to see the MLS weight**; the system then reconciles the two against an admin-configurable tolerance
-(initially 0.2 kg) and writes an auditable trail to a **Hyperledger Fabric** blockchain.
+weight without seeing the MLS weight or reconciliation report. The auditor alone can view MATCHED/FLAGGED results in the app.
+An FPS operator can correct a receipt within 10 minutes; each correction is recorded as a new, auditable blockchain event.
 
 > A flagged bag means *"the two measurements differ by more than the tolerance - verify further"*. It is never treated as proof of theft or fraud,
 > and the blockchain does not verify physical weight; humans still weigh the bags.
@@ -40,10 +40,10 @@ Demo users (all six currently share `SEED_PASSWORD` from your `.env`): `admin`, 
 
 | Role | Can do | Cannot do |
 |---|---|---|
-| Admin | create users/locations, register bags, QR labels, set tolerance, view everything, record corrections | edit/delete dispatch, receipt or ledger records |
-| MLS operator | see own MLS bags, scan, enter gross weight, dispatch, see own dispatch weight and final result | touch other MLS locations or any receipt; access discrepancy reports or transaction history |
-| FPS operator | see incoming bags, scan, enter **own** weight, confirm receipt, then see the comparison | see the MLS weight/difference before submitting; touch other FPS bags; access discrepancy reports or transaction history |
-| Auditor | read-only: all bags, weights, differences, tx IDs, history, audit log, integrity check | change anything |
+| Admin | create users/locations, register bags, QR labels, set tolerance, manage operations and record administrative corrections | view reconciliation reports; edit/delete receipt, dispatch or ledger history |
+| MLS operator | see own MLS bags, scan, enter gross weight and dispatch; see own dispatch weight | view receipt weights or reconciliation reports; touch other MLS locations |
+| FPS operator | see incoming bags, scan, enter own weight, confirm receipt, and correct it within 10 minutes | view MLS weights or reconciliation reports; touch other FPS bags |
+| Auditor | read-only: all bags, weights, MATCHED/FLAGGED results, tx IDs, history, audit log and integrity checks | change anything |
 
 ## Where the pieces are
 
@@ -61,12 +61,12 @@ docs/               architecture.md, setup-guide.md
 
 | Suite | Command | Result at last run |
 |---|---|---|
-| Backend: required scenarios, security, page rendering, reliability/recovery, dashboard counters, consignment tracking, bulk registration, privacy and RBAC | `cd backend ; .venv\Scripts\python -m pytest -q` | **159 passed** in the latest verified run (SQLite + in-memory fake ledger; includes MySQL concurrency tests) |
-| Chaincode | `cd fabric\chaincode\pds-contract ; npm test` | **13 passed** (fake ledger stub, not a network) |
+| Backend: required scenarios, security, page rendering, reliability/recovery, dashboard counters, consignment tracking, bulk registration, privacy and RBAC | `cd backend ; .venv\Scripts\python -m pytest -q` | **162 passed** in the latest verified run (SQLite + in-memory fake ledger; includes MySQL concurrency tests) |
+| Chaincode | `cd fabric\chaincode\pds-contract ; npm test` | **16 passed** (fake ledger stub, not a network) |
 | Live Fabric via Gateway SDK | `cd fabric-gateway ; node src\smoke-test.js` | needs the running network; last run before the latest changes |
 | Full scenario on the running stack (real Fabric) | `backend\.venv\Scripts\python scripts\e2e_demo.py --bag BAG-9001` | 23/23 checks (run on the latest code) |
 
-The backend total is **159 tests**; this includes the 23 consignment tests and four MySQL concurrency tests. The four MySQL tests run only when the local MySQL test database is available.
+The backend total is **162 tests**; this includes the 23 consignment tests and four MySQL concurrency tests. The four MySQL tests run only when the local MySQL test database is available.
 
 There is **no automated real-Fabric test inside `pytest`**. Real-network behaviour (including a transaction whose commit status is
 unknown) was verified by running scripts against the live network; see `docs/architecture.md` section 5b.

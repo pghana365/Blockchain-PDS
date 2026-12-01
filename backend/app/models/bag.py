@@ -87,6 +87,24 @@ class ReceiptRecord(db.Model):
     fps = db.relationship("FpsLocation")
 
 
+class ReceiptAmendment(db.Model):
+    """Append-only FPS correction; the ledger stores the new commitment, never the weight."""
+    __tablename__ = "receipt_amendments"
+
+    id = db.Column(db.Integer, primary_key=True)
+    bag_pk = db.Column(db.Integer, db.ForeignKey("bags.id"), nullable=False, index=True)
+    weight_kg = db.Column(db.Numeric(8, 3), nullable=False)
+    salt = db.Column(db.String(64), nullable=False)
+    commitment = db.Column(db.String(64), nullable=False)
+    operator_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    request_id = db.Column(db.String(64), nullable=False, unique=True)
+    tx_id = db.Column(db.String(80), nullable=True, unique=True)
+    amended_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    bag = db.relationship("Bag")
+    operator = db.relationship("User", foreign_keys=[operator_id])
+
+
 class ReconciliationRecord(db.Model):
     __tablename__ = "reconciliation_records"
 

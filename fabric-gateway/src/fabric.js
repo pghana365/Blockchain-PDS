@@ -31,10 +31,10 @@ const PEERS = {
 
 // Only these chaincode functions can be reached through the HTTP API.
 const SUBMIT_FUNCTIONS = new Set([
-    'RegisterBag', 'DispatchBag', 'ReceiveBag', 'RecordReconciliation',
+    'RegisterBag', 'DispatchBag', 'ReceiveBag', 'AmendReceipt', 'RecordReconciliation',
     'RecordCorrection', 'GrantRole', 'RevokeRole',
 ]);
-const EVALUATE_FUNCTIONS = new Set(['GetBagStatus', 'GetTransactionHistory', 'GetRole']);
+const EVALUATE_FUNCTIONS = new Set(['GetBagStatus', 'GetBagWorkflowState', 'GetTransactionHistory', 'GetRole']);
 
 const clients = new Map();
 

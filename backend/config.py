@@ -30,6 +30,7 @@ class Config:
     GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:3001")
     GATEWAY_API_KEY = os.environ.get("GATEWAY_API_KEY", "")
     GATEWAY_TIMEOUT = int(os.environ.get("GATEWAY_TIMEOUT", "90"))
+    FABRIC_WORKFLOW_IDENTITY = os.environ.get("FABRIC_WORKFLOW_IDENTITY", "pdsadmin")
     # unknown-outcome handling: how often/long to ask the ledger about a transaction whose commit status was not seen
     LEDGER_CONFIRM_POLLS = int(os.environ.get("LEDGER_CONFIRM_POLLS", "4"))
     LEDGER_CONFIRM_INTERVAL = float(os.environ.get("LEDGER_CONFIRM_INTERVAL", "2.0"))

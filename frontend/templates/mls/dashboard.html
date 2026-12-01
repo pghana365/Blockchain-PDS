@@ -10,7 +10,6 @@
   <div class="d-flex gap-4">
     <div><div class="text-muted small">Awaiting dispatch</div><div class="fs-4 fw-bold">{{ counts.REGISTERED }}</div></div>
     <div><div class="text-muted small">In transit</div><div class="fs-4 fw-bold">{{ counts.IN_TRANSIT }}</div></div>
-    <div><div class="text-muted small">Flagged</div><div class="fs-4 fw-bold text-danger">{{ counts.FLAGGED }}</div></div>
   </div>
 </div></div>
 
@@ -32,7 +31,7 @@
       <tr>
         <td><a href="{{ url_for('pages.bag_detail', bag_id=b.bag_id) }}">{{ b.bag_id }}</a></td>
         <td class="mono">{{ b.consignment.reference }}</td>{# Option C: nothing about the destination #}
-        <td>{{ badge(b.status) }}</td>
+        <td>{{ badge('RECEIVED' if b.status in ('MATCHED', 'FLAGGED') else b.status) }}</td>
         <td>{{ kg(d.weight_kg) if d else '-' }}</td>
         <td>{{ d.dispatched_at|dt if d else '-' }}</td>
         <td>{{ txid(d.tx_id) if d else '-' }}</td>

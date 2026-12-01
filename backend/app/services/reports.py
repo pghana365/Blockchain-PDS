@@ -5,7 +5,8 @@ from sqlalchemy import func, or_
 from ..extensions import db
 from ..models import (Bag, BlockchainTransaction, Consignment, DispatchRecord, FpsLocation, MlsLocation,
                       ReceiptRecord, ReconciliationRecord, Role, User)
-from ..models.constants import (ROLE_FPS, ROLE_MLS, STATUS_FLAGGED, STATUS_IN_TRANSIT, STATUS_MATCHED)
+from ..models.constants import (ROLE_FPS, ROLE_MLS, STATUS_FLAGGED, STATUS_IN_TRANSIT, STATUS_MATCHED,
+                                STATUS_RECEIVED)
 from . import access
 
 
@@ -81,7 +82,7 @@ def _consignment_bags(consignment):
     return Bag.query.filter_by(consignment_id=consignment.id).order_by(Bag.id.asc()).all()
 
 
-def consignment_summary(consignment):
+def consignment_summary(consignment, include_reconciliation=True):
     bags = _consignment_bags(consignment)
     total = len(bags)
     dispatched = 0
@@ -115,7 +116,7 @@ def consignment_summary(consignment):
             receipt_times.append(receipt.received_at)
 
         reconciliation = reconciliation_by_bag.get(bag.id)
-        if receipt is not None and receipt.tx_id and reconciliation is not None:
+        if include_reconciliation and receipt is not None and receipt.tx_id and reconciliation is not None:
             if reconciliation.status == STATUS_MATCHED:
                 matched += 1
             elif reconciliation.status == STATUS_FLAGGED:
@@ -123,10 +124,10 @@ def consignment_summary(consignment):
 
     if total == 0:
         status = "PENDING"
-    elif flagged:
+    elif include_reconciliation and flagged:
         status = "FLAGGED"
     elif received == total:
-        status = "MATCHED" if matched == total else "RECEIVED"
+        status = "MATCHED" if include_reconciliation and matched == total else "RECEIVED"
     elif dispatched > 0 or received > 0:
         status = "IN_TRANSIT"
     else:
@@ -177,7 +178,7 @@ def consignments_list(viewer, reference=None, status=None, date_from=None, date_
     rows = []
     status_filter = (status or "").strip().upper()
     for consignment in consignments:
-        summary = consignment_summary(consignment)
+        summary = consignment_summary(consignment, include_reconciliation=viewer.is_auditor)
         if status_filter and summary["status"] != status_filter:
             continue
         row = {
@@ -216,7 +217,7 @@ def consignment_detail(viewer, reference):
     if consignment is None:
         return None
 
-    summary = consignment_summary(consignment)
+    summary = consignment_summary(consignment, include_reconciliation=viewer.is_auditor)
     detail = {
         "reference": consignment.reference,
         "created_at": consignment.created_at,
@@ -233,13 +234,15 @@ def consignment_detail(viewer, reference):
         detail["destination"] = _shop(viewer, consignment.fps)
 
     for bag in _consignment_bags(consignment):
-        dispatch = DispatchRecord.query.filter_by(bag_pk=bag.id).first()
         receipt = access.visible_receipt(viewer, bag)
+        effective_receipt = access.effective_receipt(bag) if receipt else None
+        amendment = access.latest_receipt_amendment(bag) if receipt else None
         reconciliation = access.visible_reconciliation(viewer, bag)
 
         bag_detail = {
             "bag_id": bag.bag_id,
-            "status": bag.status,
+            "status": (STATUS_RECEIVED if bag.status in (STATUS_MATCHED, STATUS_FLAGGED) and not viewer.is_auditor
+                       else bag.status),
             "dispatch": None,
             "receipt": None,
             "difference_kg": None,
@@ -255,10 +258,12 @@ def consignment_detail(viewer, reference):
             }
         if receipt:
             bag_detail["receipt"] = {
-                "weight_kg": str(receipt.weight_kg),
+                "weight_kg": str(effective_receipt.weight_kg),
                 "received_at": receipt.received_at,
-                "tx_id": receipt.tx_id,
+                "tx_id": effective_receipt.tx_id,
             }
+            if amendment:
+                bag_detail["receipt"]["amended_at"] = amendment.amended_at
         if reconciliation:
             bag_detail["difference_kg"] = str(reconciliation.difference_kg)
             bag_detail["tolerance_kg"] = str(reconciliation.tolerance_kg)
@@ -266,7 +271,7 @@ def consignment_detail(viewer, reference):
     return detail
 
 
-def admin_stats():
+def admin_stats(include_reconciliation=False):
     count = lambda q: db.session.execute(q).scalar_one()  # noqa: E731
     operators = dict(db.session.execute(
         db.select(Role.name, func.count(User.id)).join(User, User.role_id == Role.id)
@@ -277,8 +282,10 @@ def admin_stats():
         "received": count(db.select(func.count(ReceiptRecord.id)).where(ReceiptRecord.tx_id.isnot(None))),
         "pending_confirmations": count(db.select(func.count(BlockchainTransaction.id))
                                        .where(BlockchainTransaction.status == "PENDING")),
-        "matched": count(db.select(func.count(ReconciliationRecord.id)).where(ReconciliationRecord.status == STATUS_MATCHED)),
-        "flagged": count(db.select(func.count(ReconciliationRecord.id)).where(ReconciliationRecord.status == STATUS_FLAGGED)),
+        "matched": count(db.select(func.count(ReconciliationRecord.id)).where(ReconciliationRecord.status == STATUS_MATCHED))
+                   if include_reconciliation else 0,
+        "flagged": count(db.select(func.count(ReconciliationRecord.id)).where(ReconciliationRecord.status == STATUS_FLAGGED))
+                   if include_reconciliation else 0,
         "pending_deliveries": count(db.select(func.count(Bag.id)).where(Bag.status == STATUS_IN_TRANSIT)),
         "mls_operators": operators.get(ROLE_MLS, 0),
         "fps_operators": operators.get(ROLE_FPS, 0),
@@ -291,8 +298,9 @@ def mls_counts(user):
     filtered list, so the header counters do not change when the table is filtered."""
     rows = (db.session.query(Bag.status, func.count(Bag.id))
             .filter(Bag.mls_id == user.mls_location_id).group_by(Bag.status).all())
-    counts = {s: 0 for s in ("REGISTERED", "IN_TRANSIT", "RECEIVED", "MATCHED", "FLAGGED")}
-    counts.update(dict(rows))
+    counts = {s: 0 for s in ("REGISTERED", "IN_TRANSIT", "RECEIVED")}
+    for status, n in rows:
+        counts["RECEIVED" if status in (STATUS_MATCHED, STATUS_FLAGGED) else status] += n
     return counts
 
 
@@ -301,8 +309,12 @@ def mls_rows(user, status=None):
     q = (db.session.query(Bag, DispatchRecord)
          .outerjoin(DispatchRecord, DispatchRecord.bag_pk == Bag.id)
          .filter(Bag.mls_id == user.mls_location_id))
-    if status:
+    if status == "RECEIVED":
+        q = q.filter(Bag.status.in_((STATUS_RECEIVED, STATUS_MATCHED, STATUS_FLAGGED)))
+    elif status in ("REGISTERED", "IN_TRANSIT"):
         q = q.filter(Bag.status == status)
+    elif status:
+        q = q.filter(db.false())
     return q.order_by(Bag.id.desc()).limit(500).all()
 
 
@@ -313,12 +325,12 @@ def fps_incoming(user):
 
 
 def fps_receipts(user):
-    """Only bags this FPS has already received; joins are legal because a receipt exists."""
-    return (db.session.query(Bag, ReceiptRecord, ReconciliationRecord)
+    """Only the FPS's own receipt data; reconciliation is deliberately excluded."""
+    rows = (db.session.query(Bag, ReceiptRecord)
             .join(ReceiptRecord, ReceiptRecord.bag_pk == Bag.id)
-            .outerjoin(ReconciliationRecord, ReconciliationRecord.bag_pk == Bag.id)
             .filter(Bag.fps_id == user.fps_location_id)
             .order_by(ReceiptRecord.id.desc()).limit(500).all())
+    return [(bag, receipt, access.effective_receipt(bag)) for bag, receipt in rows]
 
 
 def _search(query, q):
@@ -346,10 +358,10 @@ def audit_rows(q=None, status=None, limit=500):
 
 
 def discrepancy_rows(user, only_flagged=True, q=None):
-    """Discrepancy report. Never available to FPS before receipt: scoped by role."""
+    """Discrepancy report, available only to auditors."""
     query = (db.session.query(Bag, ReconciliationRecord)
              .join(ReconciliationRecord, ReconciliationRecord.bag_pk == Bag.id))
-    if user.is_admin or user.is_auditor:
+    if user.is_auditor:
         query = _search(query, q)
     if only_flagged:
         query = query.filter(ReconciliationRecord.status == STATUS_FLAGGED)
@@ -357,7 +369,7 @@ def discrepancy_rows(user, only_flagged=True, q=None):
         query = query.filter(Bag.mls_id == user.mls_location_id)
     elif user.is_fps:
         query = query.filter(Bag.fps_id == user.fps_location_id)
-    elif not (user.is_admin or user.is_auditor):
+    elif not user.is_auditor:
         query = query.filter(db.false())
     return query.order_by(ReconciliationRecord.difference_kg.desc()).limit(500).all()
 

@@ -20,12 +20,16 @@
           alertBox(out, 'danger', 'Enter the gross weight in kg (e.g. 50.5), up to 3 decimals.');
           return;
         }
-        const verb = kind === 'dispatch' ? 'DISPATCH' : 'RECEIVE';
-        if (!window.confirm(verb + ' ' + bagId + ' with gross weight ' + weight + ' kg?\n\nThis is recorded permanently and cannot be edited.')) return;
+        const verb = kind === 'dispatch' ? 'DISPATCH' : (kind === 'receive' ? 'RECEIVE' : 'CORRECT RECEIPT');
+        const confirmation = kind === 'receipt-correction'
+          ? 'This correction is recorded permanently; the original and earlier values remain in blockchain history.'
+          : 'This is recorded permanently.';
+        if (!window.confirm(verb + ' ' + bagId + ' with gross weight ' + weight + ' kg?\n\n' + confirmation)) return;
         const btn = form.querySelector('button[type=submit]');
         btn.disabled = true; btn.textContent = 'Submitting to blockchain…';
         try {
-          const data = await api('POST', '/api/bags/' + encodeURIComponent(bagId) + '/' + kind, { weight_kg: weight });
+          const endpoint = kind === 'receipt-correction' ? 'receipt-corrections' : kind;
+          const data = await api('POST', '/api/bags/' + encodeURIComponent(bagId) + '/' + endpoint, { weight_kg: weight });
           if (data.outcome === 'PENDING_CONFIRMATION') {   // saved, but the ledger has not confirmed it: never show success
             flash('warning', '<strong>Awaiting blockchain confirmation.</strong><br>' + esc(data.message));
           } else {
@@ -34,7 +38,9 @@
           location.reload();
         } catch (e) {
           alertBox(out, 'danger', esc(e.message));
-          btn.disabled = false; btn.textContent = kind === 'dispatch' ? 'Confirm dispatch' : 'Confirm receipt';
+          btn.disabled = false;
+          btn.textContent = kind === 'dispatch' ? 'Confirm dispatch'
+            : (kind === 'receive' ? 'Confirm receipt' : 'Record correction');
         }
       });
     }

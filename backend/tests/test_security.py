@@ -3,7 +3,7 @@ import pytest
 
 from app import create_app
 from app.extensions import db
-from app.models import AuditLog, Bag, BlockchainTransaction, DispatchRecord, User
+from app.models import AuditLog, Bag, BlockchainTransaction, DispatchRecord, ReconciliationRecord, User
 from app.services import audit
 from config import TestConfig
 
@@ -112,10 +112,11 @@ def test_reconciliation_chain_sync_retry(app, clients, bag, ledger):
     ledger.fail_functions.add("RecordReconciliation")
     r = receive(clients, bag, "47.5")
     assert r.status_code == 201
-    assert r.get_json()["bag"]["reconciliation"]["chain_status"] == "PENDING"   # receipt kept, result pending
+    assert "reconciliation" not in r.get_json()["bag"]   # result stays private from the FPS
+    assert ReconciliationRecord.query.one().chain_status == "PENDING"
     ledger.fail_functions.clear()
     assert clients["admin"].post(f"/api/admin/bags/{bag}/retry-chain-sync").status_code == 200
-    assert clients["admin"].get(f"/api/bags/{bag}").get_json()["reconciliation"]["chain_status"] == "CONFIRMED"
+    assert clients["auditor"].get(f"/api/bags/{bag}").get_json()["reconciliation"]["chain_status"] == "CONFIRMED"
     assert clients["fps1"].post(f"/api/admin/bags/{bag}/retry-chain-sync").status_code == 403
 
 
@@ -126,7 +127,8 @@ def test_tolerance_is_admin_configurable(app, clients, bag):
         assert clients["admin"].put("/api/admin/settings/tolerance", json={"tolerance_kg": bad}).status_code == 400
     assert clients["admin"].put("/api/admin/settings/tolerance", json={"tolerance_kg": "5"}).status_code == 200
     dispatch(clients, bag, "50.5")
-    rec = receive(clients, bag, "47.5").get_json()["bag"]["reconciliation"]
+    receive(clients, bag, "47.5")
+    rec = clients["auditor"].get(f"/api/bags/{bag}").get_json()["reconciliation"]
     assert rec["status"] == "MATCHED" and rec["tolerance_kg"] == "5.000"       # 3.0 <= 5.0
 
 

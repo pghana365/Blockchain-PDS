@@ -134,6 +134,53 @@ test('7. difference beyond tolerance is FLAGGED, and a wrong claim is refused', 
     assert.match(bag.reconciliation.note, /Not evidence of theft/);
 });
 
+test('FPS can amend a receipt for ten minutes; the old commitment stays in blockchain history', async () => {
+    const l = await setup();
+    await invoke(l, 'mls1', 'DispatchBag', 'BAG-0001', commit('50.500', 'a'), rid());
+    await invoke(l, 'fps1', 'ReceiveBag', 'BAG-0001', commit('47.500', 'b'), rid());
+    await invoke(l, 'fps1', 'RecordReconciliation', 'BAG-0001', 'FLAGGED', '3.0', '0.2', rid());
+    const corrected = commit('50.400', 'c');
+    const bag = await invoke(l, 'fps1', 'AmendReceipt', 'BAG-0001', corrected, rid());
+    assert.equal(bag.status, 'RECEIVED');
+    assert.equal(bag.receiptCommitment, corrected);
+    assert.equal(bag.receiptAmendments[0].previousCommitment, commit('47.500', 'b'));
+    assert.equal(bag.receiptAmendments[0].commitment, corrected);
+    assert.equal(bag.receiptAmendments[0].txId, bag.receiptCorrectionTxId);
+    assert.equal(Object.prototype.hasOwnProperty.call(bag, 'reconciliation'), false);
+    const final = await invoke(l, 'fps1', 'RecordReconciliation', 'BAG-0001', 'MATCHED', '0.1', '0.2', rid());
+    assert.equal(final.status, 'MATCHED');
+    const history = await invoke(l, 'auditor', 'GetTransactionHistory', 'BAG-0001');
+    assert.deepEqual(history.map((h) => h.value.status),
+        ['REGISTERED', 'IN_TRANSIT', 'RECEIVED', 'FLAGGED', 'RECEIVED', 'MATCHED']);
+});
+
+test('FPS cannot read the reconciliation report or history; auditor can', async () => {
+    const l = await setup();
+    await invoke(l, 'mls1', 'DispatchBag', 'BAG-0001', commit('50.500', 'a'), rid());
+    await invoke(l, 'fps1', 'ReceiveBag', 'BAG-0001', commit('47.500', 'b'), rid());
+    await invoke(l, 'fps1', 'RecordReconciliation', 'BAG-0001', 'FLAGGED', '3.0', '0.2', rid());
+    const fpsView = await invoke(l, 'fps1', 'GetBagStatus', 'BAG-0001');
+    assert.equal(fpsView.status, 'RECEIVED');
+    assert.equal(Object.prototype.hasOwnProperty.call(fpsView, 'reconciliation'), false);
+    await assert.rejects(invoke(l, 'fps1', 'GetTransactionHistory', 'BAG-0001'), /ACCESS_DENIED/);
+    await assert.rejects(invoke(l, 'fps1', 'GetBagWorkflowState', 'BAG-0001'), /ACCESS_DENIED/);
+    await assert.rejects(invoke(l, 'admin', 'GetTransactionHistory', 'BAG-0001'), /ACCESS_DENIED/);
+    const auditorView = await invoke(l, 'auditor', 'GetBagStatus', 'BAG-0001');
+    assert.equal(auditorView.status, 'FLAGGED');
+    assert.equal(auditorView.reconciliation.result, 'FLAGGED');
+});
+
+test('receipt amendments are rejected after the on-ledger correction window', async () => {
+    const l = await setup();
+    await invoke(l, 'mls1', 'DispatchBag', 'BAG-0001', commit('50.500', 'a'), rid());
+    await invoke(l, 'fps1', 'ReceiveBag', 'BAG-0001', commit('47.500', 'b'), rid());
+    const state = JSON.parse(l.state.get('BAG_BAG-0001'));
+    state.receivedAt = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+    l.state.set('BAG_BAG-0001', JSON.stringify(state));
+    await assert.rejects(invoke(l, 'fps1', 'AmendReceipt', 'BAG-0001', commit('50.000', 'c'), rid()),
+        /CORRECTION_WINDOW_EXPIRED/);
+});
+
 test('8. FPS cannot receive a bag assigned to another FPS', async () => {
     const l = await setup();
     await invoke(l, 'mls1', 'DispatchBag', 'BAG-0001', commit('50', 'a'), rid());

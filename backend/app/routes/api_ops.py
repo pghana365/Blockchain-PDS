@@ -137,8 +137,20 @@ def receive(bag_id):
     view = bag_view(current_user, bag)   # dispatch weight/comparison appear only once the receipt is CONFIRMED
     if outcome == workflow.OUTCOME_PENDING:
         return jsonify(outcome=outcome, message=workflow.PENDING_MESSAGE, tx_id=None, bag=view), 202
-    return jsonify(outcome=outcome, message="Receipt recorded and reconciled.",
+    return jsonify(outcome=outcome, message="Receipt recorded on the blockchain. The reconciliation report is auditor-only.",
                    tx_id=view["receipt"]["tx_id"], bag=view), 201
+
+
+@bp.post("/bags/<bag_id>/receipt-corrections")
+@roles_required(ROLE_FPS)
+@api_guard
+def correct_receipt(bag_id):
+    bag, outcome = workflow.amend_receipt(current_user, bag_id, json_body().get("weight_kg"))
+    view = bag_view(current_user, bag)
+    if outcome == workflow.OUTCOME_PENDING:
+        return jsonify(outcome=outcome, message=workflow.PENDING_MESSAGE, tx_id=None, bag=view), 202
+    return jsonify(outcome=outcome, message="Corrected receipt weight recorded on the blockchain.",
+                   tx_id=view["receipt"]["tx_id"], bag=view), 200
 
 
 @bp.get("/bags/<bag_id>/qr.png")

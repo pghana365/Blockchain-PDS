@@ -27,6 +27,7 @@ def r(admin=DENY, auditor=DENY, mls1=DENY, fps1=DENY, anon=DENY):
 EVERYONE_SIGNED_IN = r(OK, OK, OK, OK)
 ADMIN_ONLY = r(admin=OK)
 ADMIN_AUDITOR = r(OK, OK)
+AUDITOR_ONLY = r(auditor=OK)
 PUBLIC = r(OK, OK, OK, OK, anon=OK)
 SCOPED_OWN = r(OK, OK, OK, OK)                    # own bag: every signed-in role
 SCOPED_FOREIGN = r(OK, OK, HIDDEN, HIDDEN)        # another location's bag: operators get 404
@@ -57,7 +58,7 @@ SPEC = {
     "pages.admin_locations": [("GET", "/admin/locations", None, ADMIN_AUDITOR)],
     "pages.location_history": [("GET", "/admin/locations/FPS/1/history", None, ADMIN_AUDITOR),
                                ("GET", "/admin/locations/MLS/2/history", None, ADMIN_AUDITOR)],
-    "pages.discrepancies": [("GET", "/reports/discrepancies?all=1&q=CNS", None, ADMIN_AUDITOR)],
+    "pages.discrepancies": [("GET", "/reports/discrepancies?all=1&q=CNS", None, AUDITOR_ONLY)],
     "pages.transactions": [("GET", "/transactions", None, ADMIN_AUDITOR)],
     "pages.audit_logs": [("GET", "/audit-logs", None, ADMIN_AUDITOR)],
     "api_ops.get_bag": [("GET", f"/api/bags/{OWN}", None, SCOPED_OWN),
@@ -69,6 +70,7 @@ SPEC = {
                          ("POST", f"/api/bags/{FOREIGN}/dispatch", {"weight_kg": "50.000"}, r(mls1=HIDDEN))],
     "api_ops.receive": [("POST", f"/api/bags/{OWN}/receive", {}, r(fps1=OK)),
                         ("POST", f"/api/bags/{FOREIGN}/receive", {"weight_kg": "50.000"}, r(fps1=HIDDEN))],
+    "api_ops.correct_receipt": [("POST", f"/api/bags/{OWN}/receipt-corrections", {}, r(fps1=OK))],
     "api_ops.resolve_scan": [("POST", "/api/scan/resolve", {"code": f"/b/{OWN}"}, SCOPED_OWN),
                              ("POST", "/api/scan/resolve", {"code": f"/b/{FOREIGN}"}, SCOPED_FOREIGN)],
     "api_admin.register_bags": [("POST", "/api/admin/bags", {}, ADMIN_ONLY)],
@@ -82,8 +84,8 @@ SPEC = {
     "api_admin.set_tolerance": [("PUT", "/api/admin/settings/tolerance", {}, ADMIN_ONLY)],
     "api_admin.create_user": [("POST", "/api/admin/users", {}, ADMIN_ONLY)],
     "api_admin.update_user": [("PATCH", "/api/admin/users/2", {}, ADMIN_ONLY)],
-    "api_audit.chain_history": [("GET", f"/api/audit/bags/{OWN}/chain-history", None, ADMIN_AUDITOR)],
-    "api_audit.verify_bag": [("GET", f"/api/audit/bags/{OWN}/verify", None, ADMIN_AUDITOR)],
+    "api_audit.chain_history": [("GET", f"/api/audit/bags/{OWN}/chain-history", None, AUDITOR_ONLY)],
+    "api_audit.verify_bag": [("GET", f"/api/audit/bags/{OWN}/verify", None, AUDITOR_ONLY)],
     "api_audit.log_integrity": [("GET", "/api/audit/log-integrity", None, ADMIN_AUDITOR)],
 }
 
@@ -184,6 +186,7 @@ def _valid_writes(app):
         ("PATCH", f"/api/admin/users/{mls_user}", {"new_password": "Changed#Pass2026"}),
         ("POST", f"/api/bags/{OWN}/dispatch", {"weight_kg": "50.000"}),
         ("POST", f"/api/bags/{OWN}/receive", {"weight_kg": "49.000"}),
+        ("POST", f"/api/bags/{OWN}/receipt-corrections", {"weight_kg": "48.000"}),
     ]
 
 
@@ -192,7 +195,8 @@ def test_denied_writes_change_nothing(app, two_bags, ledger, role):
     """Auditor never inherits admin writes; operators never reach admin or foreign-bag writes."""
     client = two_bags[role]
     writes = _valid_writes(app)
-    allowed = {"mls1": {f"/api/bags/{OWN}/dispatch"}, "fps1": {f"/api/bags/{OWN}/receive"}}.get(role, set())
+    allowed = {"mls1": {f"/api/bags/{OWN}/dispatch"},
+               "fps1": {f"/api/bags/{OWN}/receive", f"/api/bags/{OWN}/receipt-corrections"}}.get(role, set())
     writes = [w for w in writes if w[1] not in allowed]
     before, calls_before = _snapshot(), len(ledger.calls)
     for method, url, body in writes:

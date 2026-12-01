@@ -5,7 +5,7 @@ Hyperledger Fabric. The Flask backend calls it; browsers never do.
 
 * Binds to `127.0.0.1:3001` and requires the `x-api-key` header (`GATEWAY_API_KEY` in `../.env`).
 * Signs each transaction with the Fabric identity named in the request (`wallet/<id>/cert.pem` + `key.pem`, created by `fabric/scripts/enroll-identity.sh`).
-* Only whitelisted chaincode functions are reachable (see `src/fabric.js`).
+* Only whitelisted chaincode functions are reachable (see `src/fabric.js`). Receipt amendments are submitted as new transactions; reconciliation and history queries are auditor-only in the application and chaincode query surface.
 
 | Endpoint | Purpose |
 |---|---|

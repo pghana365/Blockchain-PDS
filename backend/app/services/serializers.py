@@ -1,11 +1,14 @@
 """Builds API/page views of a bag for a specific user.
 
 Weights, differences and results are only added when services.access allows
-it for THAT user and THAT bag - so an FPS operator's view of an unreceived
-bag physically contains no weight data.
+it for THAT user and THAT bag. FPS views never contain MLS weights or
+reconciliation results.
 """
+from datetime import timedelta
+
 from ..models import BlockchainTransaction, Correction
-from ..models.constants import STATUS_FLAGGED, STATUS_IN_TRANSIT, STATUS_REGISTERED
+from ..models.constants import (FPS_RECEIPT_CORRECTION_MINUTES, STATUS_FLAGGED, STATUS_IN_TRANSIT,
+                                STATUS_MATCHED, STATUS_RECEIVED, STATUS_REGISTERED)
 from . import access, locations
 from .ledger import fmt_weight
 from .workflow import FLAG_MESSAGE, MATCH_MESSAGE
@@ -48,7 +51,8 @@ def bag_view(user, bag, with_transactions=True):
         "bag_id": bag.bag_id,
         "commodity": bag.commodity,
         "consignment_ref": bag.consignment.reference,
-        "status": bag.status,
+        "status": (STATUS_RECEIVED if bag.status in (STATUS_MATCHED, STATUS_FLAGGED) and not user.is_auditor
+                   else bag.status),
         "registered_at": iso(bag.created_at),
         "register_tx_id": bag.register_tx_id,
         # non-sensitive progress flags (safe for every authorised viewer)
@@ -79,11 +83,20 @@ def bag_view(user, bag, with_transactions=True):
                                  shop=d.mls.shop_code)
     r = access.visible_receipt(user, bag)
     if r:
-        v["receipt"] = {"weight_kg": fmt_weight(r.weight_kg), "received_at": iso(r.received_at),
-                        "tx_id": r.tx_id, "commitment": r.commitment}
+        effective = access.effective_receipt(bag)
+        amendment = access.latest_receipt_amendment(bag)
+        v["receipt"] = {"weight_kg": fmt_weight(effective.weight_kg), "received_at": iso(r.received_at),
+                        "tx_id": effective.tx_id, "commitment": effective.commitment}
+        if amendment:
+            v["receipt"]["amended_at"] = iso(amendment.amended_at)
         if privileged or user.is_fps:                        # the receiver's identity is FPS-side information
-            v["receipt"].update(operator=r.operator.full_name, operator_username=r.operator.username,
-                                shop=r.fps.shop_code)
+            operator = effective.operator
+            v["receipt"].update(operator=operator.full_name, operator_username=operator.username,
+                                shop=bag.fps.shop_code)
+        if user.is_fps:
+            v["can_correct_receipt"] = access.can_correct_receipt(user, bag)
+            v["receipt_correction_expires_at"] = iso(
+                r.received_at + timedelta(minutes=FPS_RECEIPT_CORRECTION_MINUTES))
     c = access.visible_reconciliation(user, bag)
     if c:
         v["reconciliation"] = {

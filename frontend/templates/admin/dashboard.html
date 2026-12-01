@@ -11,15 +11,12 @@
   {{ stat('In transit', consignment_stats.in_transit) }}
   {{ stat('Fully received', consignment_stats.fully_received, 'good') }}
   {{ stat('Pending', consignment_stats.pending) }}
-  {{ stat('Flagged consignments', consignment_stats.flagged, 'bad') }}
 </div>
 <div class="row g-3 mb-4">
   {{ stat('Bags registered', stats.total_bags) }}
   {{ stat('Bags dispatched', stats.dispatched) }}
   {{ stat('Bags received', stats.received) }}
   {{ stat('Pending deliveries', stats.pending_deliveries) }}
-  {{ stat('Matched', stats.matched, 'good') }}
-  {{ stat('Flagged', stats.flagged, 'bad') }}
   {{ stat('MLS operators', stats.mls_operators) }}
   {{ stat('FPS operators', stats.fps_operators) }}
 </div>
@@ -34,33 +31,20 @@
     <div class="card">
       <div class="card-header d-flex justify-content-between"><span>Latest bags</span><a href="{{ url_for('pages.admin_bags') }}" class="small">View all</a></div>
       <div class="table-responsive"><table class="table table-hover mb-0">
-        <thead><tr><th>Bag</th><th>Route</th><th>Dispatch</th><th>Receipt</th><th>Status</th></tr></thead>
+        <thead><tr><th>Bag</th><th>Route</th><th>Status</th></tr></thead>
         <tbody>
         {% for b, d, r, c in recent %}
           <tr>
             <td><a href="{{ url_for('pages.bag_detail', bag_id=b.bag_id) }}">{{ b.bag_id }}</a></td>
             <td class="small">{{ route(b) }}</td>
-            <td>{{ kg(d.weight_kg) if d else '-' }}</td>
-            <td>{{ kg(r.weight_kg) if r else '-' }}</td>
-            <td>{{ badge(b.status) }}</td>
+            <td>{{ badge('RECEIVED' if b.status in ('MATCHED', 'FLAGGED') else b.status) }}</td>
           </tr>
-        {% else %}<tr><td colspan="5" class="text-center text-muted py-4">No bags registered yet.</td></tr>{% endfor %}
+        {% else %}<tr><td colspan="3" class="text-center text-muted py-4">No bags registered yet.</td></tr>{% endfor %}
         </tbody>
       </table></div>
     </div>
   </div>
   <div class="col-xl-5">
-    <div class="card mb-3">
-      <div class="card-header d-flex justify-content-between"><span>Largest flagged discrepancies</span><a class="small" href="{{ url_for('pages.discrepancies') }}">Report</a></div>
-      <ul class="list-group list-group-flush">
-      {% for b, c in flagged %}
-        <li class="list-group-item d-flex justify-content-between align-items-center">
-          <span><a href="{{ url_for('pages.bag_detail', bag_id=b.bag_id) }}">{{ b.bag_id }}</a> <span class="text-muted small mono">{{ b.mls.shop_code }} &rarr; {{ b.fps.shop_code }}</span></span>
-          <span class="fw-bold text-danger">{{ kg(c.difference_kg) }}</span>
-        </li>
-      {% else %}<li class="list-group-item text-muted">No flagged bags.</li>{% endfor %}
-      </ul>
-    </div>
     <div class="card">
       <div class="card-header">System</div>
       <div class="card-body small">

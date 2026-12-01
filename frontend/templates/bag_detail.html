@@ -48,7 +48,7 @@
     <div class="card mb-3 border-primary">
       <div class="card-header">Receive this bag at {{ bag.destination_fps.shop_code }}</div>
       <div class="card-body">
-        <div class="blind-note mb-3"><strong>Blind verification.</strong> Weigh the bag yourself and enter what <em>your scale</em> shows. The dispatch weight is intentionally hidden until you submit, so the two measurements stay independent.</div>
+        <div class="blind-note mb-3"><strong>Blind verification.</strong> Weigh the bag yourself and enter what <em>your scale</em> shows. The dispatch weight and reconciliation result are visible to the auditor only.</div>
         <form id="weight-form" data-kind="receive" novalidate>
           <label class="form-label" for="weight-kg">Gross weight measured here (kg)</label>
           <div class="d-flex flex-wrap gap-3 align-items-center">
@@ -61,6 +61,25 @@
     </div>
     {% elif current_user.is_fps and bag.status == 'REGISTERED' %}
     <div class="alert alert-secondary">This bag has not been dispatched yet. It can be received once the MLS dispatches it.</div>
+    {% endif %}
+
+    {% if current_user.is_fps and bag.can_correct_receipt %}
+    <div class="card mb-3 border-warning">
+      <div class="card-header">Correct a receipt weight</div>
+      <div class="card-body">
+        <p class="text-muted small">You may correct this weight until {{ bag.receipt_correction_expires_at|dt }}. The original and each correction remain in the blockchain history.</p>
+        <form id="weight-form" data-kind="receipt-correction" novalidate>
+          <label class="form-label" for="weight-kg">Correct gross weight (kg)</label>
+          <div class="d-flex flex-wrap gap-3 align-items-center">
+            <input id="weight-kg" class="form-control weight-input" inputmode="decimal" value="{{ bag.receipt.weight_kg }}" autocomplete="off" required>
+            <button class="btn btn-warning btn-lg" type="submit">Record correction</button>
+          </div>
+          <div id="weight-result" class="d-none" role="alert"></div>
+        </form>
+      </div>
+    </div>
+    {% elif current_user.is_fps and bag.receipt %}
+    <div class="alert alert-secondary">The 10-minute receipt correction window has expired or a blockchain operation is still pending. Reconciliation details are auditor-only.</div>
     {% endif %}
 
     {# ---------------- final result ---------------- #}
@@ -107,7 +126,7 @@
       {% elif current_user.is_fps and bag.dispatched and not bag.received %}
       <div class="col-md-6"><div class="card h-100"><div class="card-header">Dispatch status</div>
         <div class="card-body"><p class="mb-1"><strong>Dispatched by MLS</strong> - in transit to your shop.</p>
-        <p class="text-muted small mb-0">Weight details are shown after you submit your own receiving weight.</p></div></div></div>
+        <p class="text-muted small mb-0">The dispatch weight is available to the auditor only.</p></div></div></div>
       {% endif %}
       {% if bag.receipt %}
       <div class="col-md-6"><div class="card h-100">
@@ -115,6 +134,7 @@
         <div class="card-body"><dl class="kv">
           <dt>Gross weight</dt><dd class="fw-bold">{{ bag.receipt.weight_kg }} kg</dd>
           <dt>Received at</dt><dd>{{ bag.receipt.received_at|dt }}</dd>
+          {% if bag.receipt.amended_at %}<dt>Last corrected at</dt><dd>{{ bag.receipt.amended_at|dt }}</dd>{% endif %}
           {% if bag.receipt.operator %}
           <dt>Operator</dt><dd>{{ bag.receipt.operator }} <span class="text-muted">({{ bag.receipt.operator_username }})</span></dd>
           <dt>FPS</dt><dd class="mono">{{ bag.receipt.shop }}</dd>
@@ -142,9 +162,9 @@
     </div>
     {% endif %}
 
-    {% if current_user.is_admin or current_user.is_auditor %}
+    {% if current_user.is_auditor %}
     <div class="card mb-3">
-      <div class="card-header">Integrity check (auditor / admin)</div>
+      <div class="card-header">Integrity check (auditor)</div>
       <div class="card-body">
         <p class="text-muted small">Recomputes each weight commitment from the database and compares it with the value stored on the Hyperledger Fabric ledger. A passing check shows that records were not altered after submission. It does <strong>not</strong> prove that the physical weighing was accurate.</p>
         <button id="verify-btn" class="btn btn-outline-primary btn-sm" type="button">Verify against blockchain</button>
@@ -153,12 +173,12 @@
         <div id="history-result"></div>
       </div>
     </div>
-    {% if bag.corrections %}
+    {% endif %}
+    {% if (current_user.is_admin or current_user.is_auditor) and bag.corrections %}
     <div class="card mb-3"><div class="card-header">Corrections (separate audit events)</div>
       <ul class="list-group list-group-flush">
       {% for c in bag.corrections %}<li class="list-group-item">{{ c.note }}<div class="small text-muted">{{ c.by }} &middot; {{ c.at|dt }} &middot; <span class="mono">{{ c.tx_id }}</span></div></li>{% endfor %}
       </ul></div>
-    {% endif %}
     {% endif %}
     {% if current_user.is_admin %}
     <div class="card mb-3">

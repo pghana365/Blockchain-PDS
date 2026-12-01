@@ -49,9 +49,9 @@ The project source stays on `C:` and is reachable from Ubuntu as `~/pds`.
   The admin bulk-registration endpoint preserves the write-ahead saga but submits independent `RegisterBag` proposals concurrently,
   bounded to eight workers, then settles every result before responding. Fabric confirmation is still required for each bag;
   unknown outcomes remain pending and use the existing recovery path.
-* **State machine:** `REGISTERED -> IN_TRANSIT -> RECEIVED -> MATCHED | FLAGGED`. Any out-of-order call is rejected, which also rejects duplicate dispatch/receipt.
+* **State machine:** `REGISTERED -> IN_TRANSIT -> RECEIVED -> MATCHED | FLAGGED`. An FPS may append a receipt amendment within 10 minutes of the original receipt; the ledger returns the bag to `RECEIVED` until the updated reconciliation is recorded.
 * **Duplicate / replay protection:** every write carries a unique `requestId`, stored on the ledger; reuse is rejected.
-* **Tamper evidence:** history is the Fabric blockchain itself (hash-linked blocks, endorsed by both orgs). `GetTransactionHistory` returns every state of a bag with its transaction ID. Nobody - including the admin - can edit past blocks; corrections are separate `RecordCorrection` events.
+* **Tamper evidence:** history is the Fabric blockchain itself (hash-linked blocks, endorsed by both orgs). `GetTransactionHistory` returns every state of a bag with its transaction ID and is restricted by chaincode to the auditor. Nobody - including the admin - can edit past blocks; FPS receipt amendments are new transactions, not overwrites.
 
 ## 3. What is stored where
 
@@ -63,15 +63,18 @@ The project source stays on `C:` and is reachable from Ubuntu as `~/pds`.
 | **Exact receiving weight (kg)** | **yes** (access-controlled) | **no** |
 | **Random salt per weight** (128-bit) | **yes** (never exposed by any API) | **no** |
 | **Commitment** = SHA-256 of (bag ID, weight to 3 decimals, salt), for dispatch and for receipt | yes | **yes** |
+| Receipt amendment weights and salts | yes (append-only amendment records) | no |
+| Receipt amendment commitments and prior-commitment links | yes | **yes** |
 | Reconciliation result (`MATCHED`/`FLAGGED`), difference, tolerance used | yes | yes |
 | Transaction IDs, block numbers, who/when | yes | yes |
 | Role grants / revocations, admin corrections (text) | yes | yes |
 | Users, password hashes (scrypt), sessions, locations | yes | no |
 | Application audit log (hash-chained rows) | yes | no |
 
-Why: a permissioned ledger is visible to all peers of the channel, so putting the dispatch weight on it would reveal it
-to the FPS organisation *before* it measures. A salted commitment hides the weight but still **binds** the MLS to it:
-the weight cannot be changed later without breaking the commitment.
+Why: a permissioned ledger is visible to all peers of the channel, so putting exact weights on it would reveal them.
+A salted commitment hides a weight but still **binds** it to the ledger. The web app only returns reconciliation
+reports to auditors; however, reconciliation values and transaction arguments are still visible to channel peers
+who can inspect Fabric blocks. Hiding those from a peer requires a private-data collection or encrypted payloads.
 
 ### What the blockchain proves - and what it does not
 
@@ -89,17 +92,16 @@ the weight cannot be changed later without breaking the commitment.
 The restriction is in the **server**, in layers:
 
 1. `services/access.py` - the only way to load a weight row is `visible_dispatch / visible_receipt / visible_reconciliation`.
-   For an FPS user, `visible_dispatch` returns `None` unless that FPS's own receipt already exists (checked with an ID-only query).
+   FPS users can load only their own receipt weight; MLS users can load only their own dispatch weight; only auditors can load either side and the reconciliation.
 2. `models/bag.py` has **no ORM relationship** from `Bag` to the weight tables, so a template or API cannot lazy-load a weight by accident.
-3. `services/serializers.py` builds every API/page view from the `visible_*` results: for an FPS operator before receipt the
-   JSON simply has no `dispatch`, `receipt` or `reconciliation` keys.
-4. List queries for FPS (`reports.fps_incoming`) join no weight table; FPS discrepancy/transaction pages are scoped in SQL by `fps_id`.
+3. `services/serializers.py` builds every API/page view from the `visible_*` results. FPS responses never include MLS weights, differences or reconciliation results; lifecycle status is shown as `RECEIVED`.
+4. FPS dashboards and consignment views show only their own receipt data. The discrepancy report and integrity/history endpoints are auditor-only.
 5. Row-level scoping everywhere (`access.bags_query_for`, `Bag.mls_id/fps_id` filters) - another location's bags are returned as *404*.
-6. Test `test_03_fps_cannot_see_mls_weight_before_receipt` scans the FPS API response and every FPS-facing page for the weight.
+6. Privacy and RBAC tests scan FPS API responses, dashboards and consignment views for reconciliation leaks.
 
 ## 5. Request flows
 
-MySQL and Fabric cannot be one atomic transaction, so every bag write (register, dispatch, receive, reconciliation) is a **write-ahead
+MySQL and Fabric cannot be one atomic transaction, so every bag write (register, dispatch, receive, amendment, reconciliation) is a **write-ahead
 saga** in `services/workflow.py`:
 
 1. **Intent (one MySQL commit):** authenticate -> role/location check -> validate -> lock the bag row -> save the record (its `tx_id` stays empty)
@@ -108,6 +110,7 @@ saga** in `services/workflow.py`:
 3. **Settle (one MySQL commit)**, idempotent:
    * `COMMITTED` (ledger said VALID) -> fill in `tx_id`/block, advance the bag state, audit-log.
      For a receipt this **also creates the reconciliation row in the same commit**, so a bag can no longer be left in `RECEIVED`.
+     For an amendment, the original receipt stays immutable; a new salted commitment is written to Fabric and its previous commitment is linked in ledger history. The backend then recalculates reconciliation and records the new result as a separate transaction.
    * `FAILED` (rejected at endorsement or invalidated at commit - certainly not on the ledger) -> the intended record is removed again.
    * `UNKNOWN` (timeout / lost connection: the commit status was never seen) -> **nothing is rolled back and nothing is resent.**
      The record stays `PENDING`, the API answers **202 `PENDING_CONFIRMATION`** (never "success"), and further actions on that bag are refused with 409.
@@ -120,11 +123,13 @@ Only an administrator can **abandon** a pending operation, and only if it is old
 positively does not have it. Delayed block commits are absorbed by a short poll (`LEDGER_CONFIRM_POLLS` x `LEDGER_CONFIRM_INTERVAL`) before an
 operation is reported as pending.
 
-**Blind rule during recovery:** the FPS sees the MLS weight only once its **own receipt is confirmed on the ledger** (`access.has_confirmed_receipt`,
-i.e. `receipt_records.tx_id` is set), because an unconfirmed receipt can still be undone and re-entered.
+**Receipt correction:** an FPS can append corrections for 10 minutes from the original confirmed receipt (`receipt_records.received_at`).
+The backend and chaincode both enforce the deadline. Failed submissions do not replace the current receipt; confirmed amendments
+retain their own weight, salt and commitment in append-only MySQL rows, while Fabric records each new commitment and its predecessor.
+The reconciliation is recomputed using the original tolerance and written to Fabric again. Result fields remain hidden from non-auditors in the app.
 
 **Reconciliation on-chain write** (`RecordReconciliation`) follows the same pattern; `POST /api/admin/bags/<id>/retry-chain-sync` is idempotent:
-it rebuilds a missing reconciliation row from the original stored weights (never changing existing rows), checks the ledger for a result that is
+it rebuilds a missing reconciliation row from the current confirmed receipt and original tolerance, checks the ledger for a result that is
 already there, and otherwise writes it once.
 
 Other writes (`GrantRole`, `RecordCorrection`) use the simpler path: on an unknown outcome the local change is not saved and a `PENDING`

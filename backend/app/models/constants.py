@@ -29,6 +29,7 @@ STATUS_FLAGGED = "FLAGGED"
 BAG_STATUSES = (STATUS_REGISTERED, STATUS_IN_TRANSIT, STATUS_RECEIVED, STATUS_MATCHED, STATUS_FLAGGED)
 
 MAX_BAG_WEIGHT_KG = 200  # sanity limit for a single gross-weight entry
+FPS_RECEIPT_CORRECTION_MINUTES = 10
 
 # The commodity is written to the shared ledger, so it is chosen from a fixed list rather than typed:
 # free text could carry a shop or place name onto Fabric. Existing bags keep whatever they had.

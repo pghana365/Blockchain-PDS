@@ -36,6 +36,7 @@ const LOC_RE = /^(MLS|FPS)-[A-Z0-9]{2,10}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const REQ_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const NUM_RE = /^\d+(\.\d{1,3})?$/;
+const RECEIPT_CORRECTION_WINDOW_MS = 10 * 60 * 1000;
 
 const bagKey = (id) => `BAG_${id}`;
 const reqKey = (id) => `REQ_${id}`;
@@ -202,6 +203,43 @@ class PdsContract extends Contract {
         return JSON.stringify(bag);
     }
 
+    async AmendReceipt(ctx, bagId, receiptCommitment, requestId) {
+        const c = await this._authorize(ctx, ['fps']);
+        this._checkCommitment(receiptCommitment);
+        const bag = await this._getBag(ctx, bagId);
+        if (c.location !== bag.destinationFps) {
+            throw new Error(`ACCESS_DENIED: bag is destined for ${bag.destinationFps}, caller is at ${c.location}`);
+        }
+        if (!bag.receiptCommitment || !bag.receivedAt
+            || ![STATUS.RECEIVED, STATUS.MATCHED, STATUS.FLAGGED].includes(bag.status)) {
+            throw new Error('INVALID_STATE: a confirmed receipt is required before it can be amended');
+        }
+        const receivedAt = Date.parse(bag.receivedAt);
+        const amendedAt = Date.parse(this._txTime(ctx));
+        if (!Number.isFinite(receivedAt) || amendedAt < receivedAt
+            || amendedAt - receivedAt >= RECEIPT_CORRECTION_WINDOW_MS) {
+            throw new Error('CORRECTION_WINDOW_EXPIRED: receipt amendments are limited to 10 minutes');
+        }
+        await this._guardRequest(ctx, requestId);
+
+        const previousCommitment = bag.receiptCommitment;
+        const amendment = {
+            previousCommitment,
+            commitment: receiptCommitment,
+            by: c.name,
+            at: this._txTime(ctx),
+            txId: ctx.stub.getTxID(),
+        };
+        bag.receiptCommitment = receiptCommitment;
+        bag.receiptCorrectionTxId = amendment.txId;
+        bag.receiptAmendments = [...(bag.receiptAmendments || []), amendment];
+        bag.status = STATUS.RECEIVED;
+        delete bag.reconciliation;
+        await this._putBag(ctx, bag);
+        this._event(ctx, 'ReceiptAmended', { bagId, txId: amendment.txId });
+        return JSON.stringify(bag);
+    }
+
     /**
      * Records the reconciliation outcome. The comparison is computed by the
      * backend (which alone holds both exact weights); the ledger stores the
@@ -308,11 +346,25 @@ class PdsContract extends Contract {
         const c = await this._authorize(ctx, ['admin', 'mls', 'fps', 'auditor']);
         const bag = await this._getBag(ctx, bagId);
         if (!this._canRead(c, bag)) throw new Error('ACCESS_DENIED: bag is not associated with your location');
+        if (c.role !== 'auditor') {
+            const view = { ...bag };
+            if (view.status === STATUS.MATCHED || view.status === STATUS.FLAGGED) {
+                view.status = STATUS.RECEIVED;
+            }
+            delete view.reconciliation;
+            return JSON.stringify(view);
+        }
+        return JSON.stringify(bag);
+    }
+
+    async GetBagWorkflowState(ctx, bagId) {
+        await this._authorize(ctx, ['admin']);
+        const bag = await this._getBag(ctx, bagId);
         return JSON.stringify(bag);
     }
 
     async GetTransactionHistory(ctx, bagId) {
-        const c = await this._authorize(ctx, ['admin', 'mls', 'fps', 'auditor']);
+        const c = await this._authorize(ctx, ['auditor']);
         const bag = await this._getBag(ctx, bagId);
         if (!this._canRead(c, bag)) throw new Error('ACCESS_DENIED: bag is not associated with your location');
 

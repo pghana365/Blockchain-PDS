@@ -1,8 +1,11 @@
 """The 12 test situations required by the project brief."""
 from decimal import Decimal
+from datetime import timedelta
 
 from app.extensions import db
-from app.models import Bag, Correction, DispatchRecord, ReceiptRecord, ReconciliationRecord
+from app.models import (Bag, Correction, DispatchRecord, ReceiptAmendment, ReceiptRecord,
+                        ReconciliationRecord)
+from app.models.constants import utcnow
 from app.services.workflow import reconcile_weights
 
 from conftest import dispatch, receive
@@ -75,24 +78,29 @@ def test_04_fps_records_receiving_weight(app, clients, bag, ledger):
     assert r.status_code == 201 and r.get_json()["tx_id"]
     assert str(ReceiptRecord.query.one().weight_kg) == "47.500"
     assert [c["function"] for c in ledger.calls] == ["RegisterBag", "DispatchBag", "ReceiveBag", "RecordReconciliation"]
-    # after submission the FPS may see the comparison
+    # FPS sees only their own receipt; result and comparison are auditor-only.
     d = clients["fps1"].get(f"/api/bags/{bag}").get_json()
-    assert d["dispatch"]["weight_kg"] == "50.500" and d["reconciliation"]["difference_kg"] == "3.000"
+    assert d["status"] == "RECEIVED" and d["receipt"]["weight_kg"] == "47.500"
+    assert "dispatch" not in d and "reconciliation" not in d
+    auditor = clients["auditor"].get(f"/api/bags/{bag}").get_json()
+    assert auditor["reconciliation"]["difference_kg"] == "3.000"
 
 
 # 5 / 6 -----------------------------------------------------------------------
 def test_05_matching_weights_give_matched(app, clients, bag):
     dispatch(clients, bag, "50.0")
     r = receive(clients, bag, "50.0")
-    assert r.get_json()["bag"]["reconciliation"]["status"] == "MATCHED"
+    assert r.get_json()["bag"]["status"] == "RECEIVED"
+    assert "reconciliation" not in r.get_json()["bag"]
+    assert clients["auditor"].get(f"/api/bags/{bag}").get_json()["reconciliation"]["status"] == "MATCHED"
     assert Bag.query.one().status == "MATCHED"
 
 
 def test_06_difference_within_tolerance_gives_matched(app, clients, bag):
     dispatch(clients, bag, "50.200")
     r = receive(clients, bag, "50.000")           # difference exactly 0.2 == tolerance -> MATCHED
-    rec = r.get_json()["bag"]["reconciliation"]
-    assert rec["status"] == "MATCHED" and rec["difference_kg"] == "0.200"
+    rec = ReconciliationRecord.query.one()
+    assert rec.status == "MATCHED" and str(rec.difference_kg) == "0.200"
     assert reconcile_weights(Decimal("50"), Decimal("50.15"), Decimal("0.2"))[1] == "MATCHED"
 
 
@@ -100,9 +108,10 @@ def test_06_difference_within_tolerance_gives_matched(app, clients, bag):
 def test_07_difference_beyond_tolerance_gives_flagged(app, clients, bag):
     dispatch(clients, bag, "50.5")
     r = receive(clients, bag, "47.5")
-    rec = r.get_json()["bag"]["reconciliation"]
-    assert rec["status"] == "FLAGGED" and rec["difference_kg"] == "3.000" and rec["tolerance_kg"] == "0.200"
-    assert "further verification" in rec["message"] and "theft" in rec["message"]   # never concludes fraud
+    rec = ReconciliationRecord.query.one()
+    assert rec.status == "FLAGGED" and str(rec.difference_kg) == "3.000" and str(rec.tolerance_kg) == "0.200"
+    auditor_rec = clients["auditor"].get(f"/api/bags/{bag}").get_json()["reconciliation"]
+    assert "further verification" in auditor_rec["message"] and "theft" in auditor_rec["message"]
     assert Bag.query.one().status == "FLAGGED"
     assert reconcile_weights(Decimal("50"), Decimal("50.201"), Decimal("0.2"))[1] == "FLAGGED"
     assert reconcile_weights(Decimal("47.5"), Decimal("50.5"), Decimal("0.2"))[0] == Decimal("3.000")  # absolute value
@@ -145,12 +154,10 @@ def test_10b_receipt_before_dispatch_rejected(app, clients, bag):
 
 
 # 11 --------------------------------------------------------------------------
-def test_11_nobody_can_modify_transaction_records(app, clients, bag):
+def test_11_fps_receipt_corrections_are_append_only_and_auditor_visible(app, clients, bag, ledger):
     dispatch(clients, bag, "50.5")
     receive(clients, bag, "47.5")
-    before = (str(DispatchRecord.query.one().weight_kg), str(ReceiptRecord.query.one().weight_kg),
-              ReconciliationRecord.query.one().status)
-    # there is no way to edit/delete records through the API, for anyone
+    # Direct edits and unrelated roles remain forbidden.
     for who in clients:
         for method in ("put", "patch", "delete"):
             r = getattr(clients[who], method)(f"/api/bags/{bag}", json={"weight_kg": "1"})
@@ -160,12 +167,44 @@ def test_11_nobody_can_modify_transaction_records(app, clients, bag):
     # corrections: admin only, recorded as a separate event
     for who in ("mls1", "fps1", "auditor"):
         assert clients[who].post(f"/api/admin/bags/{bag}/corrections", json={"note": "change it please"}).status_code == 403
-    assert Correction.query.count() == 0
+    assert clients["fps1"].post(f"/api/bags/{bag}/receipt-corrections",
+                                json={"weight_kg": "48.5"}).status_code == 200
+    assert ReceiptRecord.query.one().weight_kg == Decimal("47.500")
+    amendment = ReceiptAmendment.query.one()
+    assert amendment.weight_kg == Decimal("48.500") and amendment.tx_id
+    assert ledger.chain[bag]["receiptAmendments"][0]["previousCommitment"] == ReceiptRecord.query.one().commitment
+    assert ledger.chain[bag]["receiptCommitment"] == amendment.commitment
+    assert "reconciliation" not in clients["fps1"].get(f"/api/bags/{bag}").get_json()
+    assert clients["auditor"].get(f"/api/bags/{bag}").get_json()["receipt"]["weight_kg"] == "48.500"
     ok = clients["admin"].post(f"/api/admin/bags/{bag}/corrections", json={"note": "MLS-01 reported a typo in the scale"})
     assert ok.status_code == 201 and Correction.query.count() == 1
-    after = (str(DispatchRecord.query.one().weight_kg), str(ReceiptRecord.query.one().weight_kg),
-             ReconciliationRecord.query.one().status)
-    assert before == after                      # history untouched
+    txs = clients["auditor"].get(f"/api/bags/{bag}").get_json()["transactions"]
+    assert [t["function"] for t in txs][-3:] == ["AmendReceipt", "RecordReconciliation", "RecordCorrection"]
+    assert clients["auditor"].get(f"/api/audit/bags/{bag}/verify").get_json()["ok"] is True
+
+
+def test_fps_receipt_correction_window_expires_after_ten_minutes(app, clients, bag, ledger):
+    dispatch(clients, bag, "50.5")
+    receive(clients, bag, "47.5")
+    receipt = ReceiptRecord.query.one()
+    receipt.received_at = utcnow() - timedelta(minutes=11)
+    db.session.commit()
+    response = clients["fps1"].post(f"/api/bags/{bag}/receipt-corrections", json={"weight_kg": "49.0"})
+    assert response.status_code == 409 and response.get_json()["code"] == "CORRECTION_WINDOW_EXPIRED"
+    assert ReceiptAmendment.query.count() == 0
+    assert not [call for call in ledger.calls if call["function"] == "AmendReceipt"]
+
+
+def test_failed_receipt_amendment_keeps_original_receipt_and_result(app, clients, bag, ledger):
+    dispatch(clients, bag, "50.5")
+    receive(clients, bag, "47.5")
+    before = ReconciliationRecord.query.one().status
+    ledger.fail_functions.add("AmendReceipt")
+    response = clients["fps1"].post(f"/api/bags/{bag}/receipt-corrections", json={"weight_kg": "50.0"})
+    assert response.status_code == 503
+    assert ReceiptRecord.query.one().weight_kg == Decimal("47.500")
+    assert ReceiptAmendment.query.count() == 0
+    assert ReconciliationRecord.query.one().status == before
 
 
 # 12 --------------------------------------------------------------------------
@@ -190,3 +229,22 @@ def test_12_auditor_inspects_complete_history(app, clients, bag):
     assert dispatch(clients, bag, "1", "auditor").status_code == 403
     assert receive(clients, bag, "1", "auditor").status_code == 403
     assert a.post("/api/admin/bags", json={"mls_id": 1, "fps_id": 1}).status_code == 403
+
+
+def test_13_only_auditor_sees_reconciliation_report(app, clients, bag):
+    dispatch(clients, bag, "50.5")
+    receive(clients, bag, "47.5")
+    for who in ("admin", "mls1", "fps1"):
+        view = clients[who].get(f"/api/bags/{bag}").get_json()
+        assert view["status"] == "RECEIVED"
+        assert "reconciliation" not in view
+        page = clients[who].get(f"/b/{bag}").get_data(as_text=True)
+        assert "DISCREPANCY FLAGGED" not in page and "3.000" not in page
+        assert clients[who].get(f"/api/audit/bags/{bag}/verify").status_code == 403
+        assert clients[who].get(f"/api/audit/bags/{bag}/chain-history").status_code == 403
+    assert "dispatch" not in clients["fps1"].get(f"/api/bags/{bag}").get_json()
+    assert "dispatch" not in clients["admin"].get(f"/api/bags/{bag}").get_json()
+    for who in ("admin", "mls1", "fps1"):
+        assert clients[who].get("/reports/discrepancies").status_code == 403
+    auditor = clients["auditor"].get(f"/api/bags/{bag}").get_json()
+    assert auditor["status"] == "FLAGGED" and auditor["reconciliation"]["status"] == "FLAGGED"

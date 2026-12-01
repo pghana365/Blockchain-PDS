@@ -105,16 +105,17 @@ try { node src\smoke-test.js } finally { Pop-Location }           # live Fabric 
 backend\.venv\Scripts\python scripts\e2e_demo.py --bag BAG-9001   # full scenario over HTTP (needs running stack)
 ```
 
-The backend suite currently contains 159 tests, including 23 consignment tests and four MySQL concurrency tests. The MySQL concurrency tests require the local Docker MySQL service; the full suite passed with MySQL available. The chaincode tests use a fake ledger stub and do not replace the live-network smoke or end-to-end checks.
+The backend suite currently contains 162 tests, including 23 consignment tests and four MySQL concurrency tests. The MySQL concurrency tests require the local Docker MySQL service; the full suite passed with MySQL available. The chaincode suite contains 16 tests and uses a fake ledger stub, so it does not replace the live-network smoke or end-to-end checks.
 
 ## 6. Demo script (the scenario from the brief)
 
 1. Sign in as `admin` -> **Bags and QR codes** -> *Register bags* (MLS-01 -> FPS-01) -> `BAG-0001` is created and written to the blockchain. Click **QR** to print the label.
 2. Sign in as `mls01.operator` (another browser/private window). **Scan QR code** (camera, upload an image of the label, or type `BAG-0001`). Enter **50.5** -> *Confirm dispatch* -> transaction ID shown, status `IN_TRANSIT`.
 3. Sign in as `fps01.operator`. Scan the **same** QR. The page shows no weight (blind note). Enter **47.5** -> *Confirm receipt*.
-4. Result: difference **3.000 kg** > tolerance **0.200 kg** -> **DISCREPANCY FLAGGED** with the "requires further verification" message; both MLS and FPS can see it.
-5. Sign in as `auditor1` -> search `BAG-0001` -> *Audit report* -> **Verify against blockchain** and **Show on-chain state history**. Also see *Transaction history*, *Audit log*, *Discrepancy report*.
-6. As `admin` -> *Settings* to change the tolerance; open the bag to record a **correction** (a new event; the original records stay untouched).
+4. The FPS sees only its receipt confirmation and its own weight. The reconciliation result is available to `auditor1` only.
+5. If the FPS entered a wrong weight, it can correct it from the bag page within 10 minutes of the confirmed receipt. The original and each correction are retained in the blockchain history.
+6. Sign in as `auditor1` -> search `BAG-0001` -> **Verify against blockchain** and **Show on-chain state history**. Also see *Transaction history*, *Audit log*, and *Discrepancy report*.
+7. As `admin` -> *Settings* to change the tolerance; administrative corrections remain separate events and do not rewrite receipt history.
 
 To repeat the demo from scratch: `bash ~/pds/fabric/scripts/reset-fabric.sh` (Ubuntu), restart the gateway window, then
 `backend\.venv\Scripts\python scripts\reset_db.py --yes`. Always reset **both** the ledger and the database together.

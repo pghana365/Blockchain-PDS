@@ -276,7 +276,7 @@ def test_operator_consignments_leak_no_foreign_mapping(app, clients, bag):
     assert mls.code not in str(fps_detail)
 
 
-def test_fps_consignments_hide_dispatch_weight_until_confirmed_receipt(app, clients, bag):
+def test_fps_consignments_never_show_dispatch_weight_or_reconciliation(app, clients, bag):
     consignment = Bag.query.filter_by(bag_id=bag).one().consignment
     assert dispatch(clients, bag, "50.000").status_code == 201
 
@@ -289,10 +289,14 @@ def test_fps_consignments_hide_dispatch_weight_until_confirmed_receipt(app, clie
     assert receive(clients, bag, "47.000").status_code == 201
     detail = clients["fps1"].get(f"/api/consignments/{consignment.reference}")
     bag_row = detail.get_json()["bags"][0]
-    assert bag_row["dispatch"]["weight_kg"] == "50.000"
+    assert bag_row["status"] == "RECEIVED"
+    assert bag_row["dispatch"] is None
     assert bag_row["receipt"]["weight_kg"] == "47.000"
-    assert bag_row["difference_kg"] == "3.000"
-    assert bag_row["reconciliation_status"] == "FLAGGED"
+    assert bag_row["difference_kg"] is None
+    assert bag_row["reconciliation_status"] is None
+    auditor = clients["auditor"].get(f"/api/consignments/{consignment.reference}").get_json()["bags"][0]
+    assert auditor["difference_kg"] == "3.000"
+    assert auditor["reconciliation_status"] == "FLAGGED"
 
 
 def test_admin_and_auditor_search_and_filters(app, clients, bag):

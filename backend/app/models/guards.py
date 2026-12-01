@@ -17,7 +17,7 @@ triggers, which this MySQL server only allows with elevated privileges (see docs
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session, attributes
 
-from .bag import Bag, Consignment
+from .bag import Bag, Consignment, ReceiptAmendment
 from .location import FpsLocation, LocationIdentityHistory, MlsLocation
 
 
@@ -111,6 +111,16 @@ def _guard_flush(session, flush_context, instances):
     for obj in session.deleted:
         if isinstance(obj, LocationIdentityHistory):
             raise GuardViolation("Location history is append-only: versions cannot be deleted.")
+        if isinstance(obj, ReceiptAmendment) and obj.tx_id is not None:
+            raise GuardViolation("Receipt amendments are append-only and cannot be deleted.")
+    for obj in session.dirty:
+        if isinstance(obj, ReceiptAmendment) and inspect(obj).persistent:
+            for key in ("bag_pk", "weight_kg", "salt", "commitment", "operator_id", "request_id", "amended_at"):
+                if _changed(obj, key) is not None:
+                    raise GuardViolation(f"Receipt amendments are append-only: {key} cannot be changed.")
+            change = _changed(obj, "tx_id")
+            if change is not None and not (change[0] is None and change[1] is not None):
+                raise GuardViolation("Receipt amendments are append-only: a confirmed transaction ID cannot change.")
 
 
 def _bulk_keys(stmt):
@@ -134,6 +144,8 @@ def _guard_bulk(state):
     table = getattr(getattr(state.statement, "table", None), "name", None)
     if table == _HISTORY_TABLE:
         raise GuardViolation("Location history is append-only: bulk UPDATE/DELETE is not allowed.")
+    if table == "receipt_amendments":
+        raise GuardViolation("Receipt amendments are append-only: bulk UPDATE/DELETE is not allowed.")
     if state.is_update and table in _GUARDED_TABLES:
         touched = _bulk_keys(state.statement) & set(_GUARDED_TABLES[table])
         if touched:

@@ -33,22 +33,20 @@
 </div>
 
 <div class="card">
-  <div class="card-header">My receipts and reconciliation results</div>
+  <div class="card-header">My receipts</div>
+  <div class="blind-note m-3 mb-0">Reconciliation results are available to auditors only. Correct a receipt from its bag page within 10 minutes.</div>
   <div class="table-responsive"><table class="table table-hover mb-0">
-    <thead><tr><th>Bag</th><th>Received</th><th>My weight</th><th>MLS weight</th><th>Difference</th><th>Result</th><th>Transaction</th></tr></thead>
+    <thead><tr><th>Bag</th><th>Received</th><th>My weight (kg)</th><th>Receipt transaction</th><th></th></tr></thead>
     <tbody>
-    {% for b, r, c in receipts %}
+    {% for b, r, effective in receipts %}
       <tr>
         <td><a href="{{ url_for('pages.bag_detail', bag_id=b.bag_id) }}">{{ b.bag_id }}</a></td>
         <td>{{ r.received_at|dt }}</td>
-        <td>{{ kg(r.weight_kg) }}</td>
-        {# a receipt exists, so the comparison is now legitimately visible #}
-        <td>{{ kg(c.dispatch_weight_kg) if c else '-' }}</td>
-        <td>{{ kg(c.difference_kg) if c else '-' }}</td>
-        <td>{{ badge(c.status) if c else badge(b.status) }}</td>
-        <td>{{ txid(r.tx_id) }}</td>
+        <td>{{ kg(effective.weight_kg) }}</td>
+        <td>{{ txid(effective.tx_id) }}</td>
+        <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('pages.bag_detail', bag_id=b.bag_id) }}">Open</a></td>
       </tr>
-    {% else %}<tr><td colspan="7" class="text-center text-muted py-4">No receipts submitted yet.</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="5" class="text-center text-muted py-4">No receipts submitted yet.</td></tr>{% endfor %}
     </tbody>
   </table></div>
 </div>

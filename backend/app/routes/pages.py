@@ -27,18 +27,19 @@ def dashboard():
     u = current_user
     if u.is_admin:
         return render_template("admin/dashboard.html", stats=reports.admin_stats(),
-                               recent=reports.audit_rows(limit=8), flagged=reports.discrepancy_rows(u)[:5],
+                               recent=reports.audit_rows(limit=8),
                                tolerance=settings.get_tolerance(),
                                consignment_stats=reports.consignment_dashboard_summary(u))
     if u.is_mls:
         rows = reports.mls_rows(u, request.args.get("status") or None)
-        return render_template("mls/dashboard.html", rows=rows, counts=reports.mls_counts(u), statuses=BAG_STATUSES,
+        return render_template("mls/dashboard.html", rows=rows, counts=reports.mls_counts(u),
+                               statuses=("REGISTERED", "IN_TRANSIT", "RECEIVED"),
                                sel_status=request.args.get("status", ""))
     if u.is_fps:
         return render_template("fps/dashboard.html", incoming=reports.fps_incoming(u), receipts=reports.fps_receipts(u))
     if u.is_auditor:
         q, status = request.args.get("q", "").strip(), request.args.get("status", "")
-        return render_template("auditor/dashboard.html", stats=reports.admin_stats(),
+        return render_template("auditor/dashboard.html", stats=reports.admin_stats(include_reconciliation=True),
                                rows=reports.audit_rows(q or None, status or None), q=q, sel_status=status,
                                statuses=BAG_STATUSES, integrity=audit.verify_chain(),
                                consignment_stats=reports.consignment_dashboard_summary(u))
@@ -72,7 +73,7 @@ def bag_detail(bag_id):
 
 
 @bp.get("/reports/discrepancies")
-@roles_required(ROLE_ADMIN, ROLE_AUDITOR)
+@roles_required(ROLE_AUDITOR)
 def discrepancies():
     show_all = request.args.get("all") == "1"
     q = request.args.get("q", "").strip()
@@ -96,6 +97,8 @@ def transactions():
 def audit_logs():
     page = max(1, request.args.get("page", 1, type=int))
     q = AuditLog.query
+    if current_user.is_admin:
+        q = q.filter(AuditLog.action != "BAG_RECONCILED")
     if request.args.get("action"):
         q = q.filter(AuditLog.action == request.args["action"][:40])
     if request.args.get("user"):
@@ -126,8 +129,10 @@ def admin_locations():
 @roles_required(ROLE_ADMIN)
 def admin_bags():
     q, status = request.args.get("q", "").strip(), request.args.get("status", "")
-    return render_template("admin/bags.html", rows=reports.audit_rows(q or None, status or None),
-                           q=q, sel_status=status, statuses=BAG_STATUSES,
+    statuses = ("REGISTERED", "IN_TRANSIT", "RECEIVED")
+    selected_status = status if status in statuses else ("__hidden__" if status else "")
+    return render_template("admin/bags.html", rows=reports.audit_rows(q or None, selected_status or None),
+                           q=q, sel_status=status, statuses=statuses,
                            mls=MlsLocation.query.filter_by(is_active=True).order_by(MlsLocation.code).all(),
                            fps=FpsLocation.query.filter_by(is_active=True).order_by(FpsLocation.code).all(),
                            consignments=Consignment.query.order_by(Consignment.id.desc()).limit(200).all(),
@@ -154,7 +159,8 @@ def consignments():
         "sel_status": request.args.get("status", "").strip().upper(),
         "date_from": request.args.get("date_from", "").strip(),
         "date_to": request.args.get("date_to", "").strip(),
-        "statuses": reports.DERIVED_CONSIGNMENT_STATUSES,
+        "statuses": (reports.DERIVED_CONSIGNMENT_STATUSES if u.is_auditor else
+                     ("PENDING", "REGISTERED", "IN_TRANSIT", "RECEIVED")),
     }
     if u.is_admin or u.is_auditor:
         context["mls_locations"] = MlsLocation.query.order_by(MlsLocation.code).all()

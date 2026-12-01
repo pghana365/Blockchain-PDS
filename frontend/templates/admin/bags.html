@@ -16,7 +16,7 @@
         </form>
       </div>
       <div class="table-responsive"><table class="table table-hover mb-0">
-        <thead><tr><th><input type="checkbox" id="select-all" aria-label="select all"></th><th>Bag</th><th>Consignment</th><th>Route</th><th>Status</th><th>MLS / FPS weight</th><th></th></tr></thead>
+        <thead><tr><th><input type="checkbox" id="select-all" aria-label="select all"></th><th>Bag</th><th>Consignment</th><th>Route</th><th>Status</th><th>Weight details</th><th></th></tr></thead>
         <tbody>
         {% for b, d, r, c in rows %}
           <tr>
@@ -24,8 +24,8 @@
             <td><a href="{{ url_for('pages.bag_detail', bag_id=b.bag_id) }}">{{ b.bag_id }}</a></td>
             <td class="small"><span class="mono">{{ b.consignment.reference }}</span><div class="text-muted mono">{{ b.consignment.code }}</div></td>
             <td class="small">{{ route(b) }}</td>
-            <td>{{ badge(b.status) }}</td>
-            <td class="small">{{ kg(d.weight_kg) if d else '-' }} / {{ kg(r.weight_kg) if r else '-' }}</td>
+            <td>{{ badge('RECEIVED' if b.status in ('MATCHED', 'FLAGGED') else b.status) }}</td>
+            <td class="small">Auditor-only</td>
             <td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="{{ url_for('pages.bag_label', bag_id=b.bag_id) }}" target="_blank" rel="noopener">QR</a></td>
           </tr>
         {% else %}<tr><td colspan="7" class="text-center text-muted py-4">No bags yet. Register some using the form.</td></tr>{% endfor %}

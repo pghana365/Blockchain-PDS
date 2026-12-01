@@ -9,8 +9,10 @@
   <div class="col-6 col-md-4 col-xl-2"><div class="card stat-card"><div class="label">Dispatched</div><div class="value">{{ s.dispatched }}</div></div></div>
   <div class="col-6 col-md-4 col-xl-2"><div class="card stat-card"><div class="label">Received</div><div class="value">{{ s.received }}</div></div></div>
   <div class="col-6 col-md-4 col-xl-2"><div class="card stat-card"><div class="label">Pending</div><div class="value">{{ s.pending }}</div></div></div>
+  {% if current_user.is_auditor %}
   <div class="col-6 col-md-4 col-xl-2"><div class="card stat-card good"><div class="label">Matched</div><div class="value">{{ s.matched }}</div></div></div>
   <div class="col-6 col-md-4 col-xl-2"><div class="card stat-card bad"><div class="label">Flagged</div><div class="value">{{ s.flagged }}</div></div></div>
+  {% endif %}
 </div>
 
 <div class="row g-3 mb-4">
@@ -35,7 +37,7 @@
           <li><strong>REGISTERED</strong><div class="small text-muted">{{ consignment.created_at|dt }}</div></li>
           <li><strong>IN_TRANSIT</strong><div class="small text-muted">{{ s.first_dispatch_at|dt if s.first_dispatch_at else 'No confirmed dispatch yet' }}</div></li>
           <li><strong>RECEIVED</strong><div class="small text-muted">{{ s.latest_receipt_at|dt if s.latest_receipt_at else 'No confirmed receipt yet' }}</div></li>
-          <li><strong>{{ 'FLAGGED' if s.status == 'FLAGGED' else ('MATCHED' if s.status == 'MATCHED' else 'MATCHED / FLAGGED') }}</strong><div class="small text-muted">Reconciliation result</div></li>
+          {% if current_user.is_auditor %}<li><strong>{{ 'FLAGGED' if s.status == 'FLAGGED' else ('MATCHED' if s.status == 'MATCHED' else 'MATCHED / FLAGGED') }}</strong><div class="small text-muted">Reconciliation result</div></li>{% endif %}
         </ul>
       </div>
     </div>
@@ -46,22 +48,22 @@
   <div class="card-header d-flex justify-content-between"><span>Bag tracking</span><span class="text-muted small">Dispatch / receipt / reconciliation</span></div>
   <div class="table-responsive">
     <table class="table table-hover mb-0">
-      <thead><tr><th>Bag ID</th><th>Status</th><th>Dispatch weight</th><th>Dispatch time</th><th>Receiving weight</th><th>Receipt time</th><th>Difference</th><th>Reconciliation</th><th></th></tr></thead>
+      <thead><tr><th>Bag ID</th><th>Status</th>{% if current_user.is_auditor %}<th>Dispatch weight</th>{% elif current_user.is_mls %}<th>My dispatch weight</th>{% endif %}<th>Dispatch time</th>{% if current_user.is_auditor or current_user.is_fps %}<th>Receiving weight</th>{% endif %}<th>Receipt time</th>{% if current_user.is_auditor %}<th>Difference</th><th>Reconciliation</th>{% endif %}<th></th></tr></thead>
       <tbody>
       {% for bag in consignment.bags %}
         <tr>
           <td><span class="mono fw-semibold">{{ bag.bag_id }}</span></td>
           <td>{{ badge(bag.status) }}</td>
-          <td>{{ kg(bag.dispatch.weight_kg) if bag.dispatch else '-' }}</td>
+          {% if current_user.is_auditor or current_user.is_mls %}<td>{{ kg(bag.dispatch.weight_kg) if bag.dispatch else '-' }}</td>{% endif %}
           <td class="small">{{ bag.dispatch.dispatched_at|dt if bag.dispatch else '-' }}</td>
-          <td>{{ kg(bag.receipt.weight_kg) if bag.receipt else '-' }}</td>
+          {% if current_user.is_auditor or current_user.is_fps %}<td>{{ kg(bag.receipt.weight_kg) if bag.receipt else '-' }}</td>{% endif %}
           <td class="small">{{ bag.receipt.received_at|dt if bag.receipt else '-' }}</td>
-          <td>{{ kg(bag.difference_kg) if bag.difference_kg else '-' }}</td>
-          <td>{% if bag.reconciliation_status %}{{ badge(bag.reconciliation_status) }}{% else %}<span class="text-muted">-</span>{% endif %}</td>
+          {% if current_user.is_auditor %}<td>{{ kg(bag.difference_kg) if bag.difference_kg else '-' }}</td>
+          <td>{% if bag.reconciliation_status %}{{ badge(bag.reconciliation_status) }}{% else %}<span class="text-muted">-</span>{% endif %}</td>{% endif %}
           <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('pages.bag_detail', bag_id=bag.bag_id) }}">Open</a></td>
         </tr>
       {% else %}
-        <tr><td colspan="9" class="text-center text-muted py-4">No bags are registered under this consignment.</td></tr>
+        <tr><td colspan="{{ 9 if current_user.is_auditor else (6 if current_user.is_mls or current_user.is_fps else 5) }}" class="text-center text-muted py-4">No bags are registered under this consignment.</td></tr>
       {% endfor %}
       </tbody>
     </table>

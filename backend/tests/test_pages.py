@@ -4,8 +4,9 @@ import pytest
 from conftest import dispatch, receive
 
 COMMON = ["/dashboard", "/scan"]
-AUDIT_RECORDS = ["/reports/discrepancies", "/reports/discrepancies?all=1", "/transactions",
+AUDIT_RECORDS = ["/transactions",
                  "/transactions?bag=BAG-0001&function=DispatchBag&status=COMMITTED"]
+AUDITOR_REPORTS = ["/reports/discrepancies", "/reports/discrepancies?all=1"]
 ADMIN_ONLY = ["/admin/users", "/admin/locations", "/admin/bags", "/admin/bags?q=BAG&status=FLAGGED",
               "/admin/settings", "/admin/labels?ids=BAG-0001", "/audit-logs", "/audit-logs?action=LOGIN_SUCCESS&user=admin"]
 
@@ -29,6 +30,8 @@ def test_common_pages_render(app, clients, populated, who):
 def test_audit_record_pages_render(app, clients, populated, who):
     for url in AUDIT_RECORDS:
         assert clients[who].get(url).status_code == 200, (who, url)
+    for url in AUDITOR_REPORTS:
+        assert clients[who].get(url).status_code == (200 if who == "auditor" else 403), (who, url)
 
 
 @pytest.mark.parametrize("who", ["mls1", "fps1"])

@@ -27,10 +27,12 @@ from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
 from ..models import (Bag, BlockchainTransaction, Consignment, Correction, DispatchRecord, FpsLocation,
-                      MlsLocation, ReceiptRecord, ReconciliationRecord, Setting, User)
+                      MlsLocation, ReceiptAmendment, ReceiptRecord, ReconciliationRecord, Setting, User)
 from ..models.constants import (COMMODITIES, MAX_BAG_WEIGHT_KG, STATUS_FLAGGED, STATUS_IN_TRANSIT,
-                                STATUS_MATCHED, STATUS_RECEIVED, STATUS_REGISTERED, utcnow)
+                                STATUS_MATCHED, STATUS_RECEIVED, STATUS_REGISTERED,
+                                FPS_RECEIPT_CORRECTION_MINUTES, utcnow)
 from . import audit
+from . import access
 from .ledger import (COMMITTED, FAILED, UNKNOWN, LedgerError, TxResult, chain_submit, commitment, fmt_weight,
                      get_ledger, new_request_id, new_salt, submit_tx, tx_status)
 from .settings import TOLERANCE_KEY, get_tolerance
@@ -129,9 +131,8 @@ def _begin_op(user, bag_pk, function, request_id):
 def _ensure_reconciliation(bag):
     """Create the reconciliation row for a bag whose receipt is CONFIRMED on the ledger.
 
-    Idempotent: never creates a second row and never changes an existing one (the original
-    weights and the tolerance that applied at the time are preserved). Also repairs a bag that
-    is stuck in RECEIVED/IN_TRANSIT although its reconciliation already exists. Caller commits."""
+    Idempotent: never creates a second row or changes an existing row. An explicit receipt
+    amendment uses _refresh_reconciliation instead, preserving the original tolerance. Caller commits."""
     recon = ReconciliationRecord.query.filter_by(bag_pk=bag.id).first()
     if recon is not None:
         if bag.status in (STATUS_IN_TRANSIT, STATUS_RECEIVED):
@@ -141,6 +142,7 @@ def _ensure_reconciliation(bag):
     dispatch = DispatchRecord.query.filter_by(bag_pk=bag.id).first()
     if not receipt or receipt.tx_id is None or not dispatch or dispatch.tx_id is None:
         return None                                        # nothing confirmed yet: cannot reconcile
+    receipt = access.effective_receipt(bag)
     tolerance = get_tolerance()
     diff, result = reconcile_weights(dispatch.weight_kg, receipt.weight_kg, tolerance)
     recon = ReconciliationRecord(bag_pk=bag.id, dispatch_weight_kg=dispatch.weight_kg,
@@ -149,8 +151,25 @@ def _ensure_reconciliation(bag):
     db.session.add(recon)
     bag.status = result
     actor = db.session.get(User, receipt.operator_id)
-    audit.log("BAG_RECONCILED", actor, "bag", bag.bag_id,
-              {"result": result, "difference_kg": str(diff), "tolerance_kg": str(tolerance)})
+    audit.log("BAG_RECONCILED", actor, "bag", bag.bag_id)
+    return recon
+
+
+def _refresh_reconciliation(bag):
+    """Recompute the current result from the latest confirmed receipt amendment."""
+    recon = ReconciliationRecord.query.filter_by(bag_pk=bag.id).one()
+    dispatch = DispatchRecord.query.filter_by(bag_pk=bag.id).one()
+    receipt = access.effective_receipt(bag)
+    diff, result = reconcile_weights(dispatch.weight_kg, receipt.weight_kg, recon.tolerance_kg)
+    recon.dispatch_weight_kg = dispatch.weight_kg
+    recon.receipt_weight_kg = receipt.weight_kg
+    recon.difference_kg = diff
+    recon.status = result
+    recon.chain_status = "PENDING"
+    recon.chain_tx_id = None
+    recon.computed_at = utcnow()
+    bag.status = result
+    audit.log("BAG_RECONCILED", db.session.get(User, receipt.operator_id), "bag", bag.bag_id)
     return recon
 
 
@@ -169,9 +188,14 @@ def _apply_commit(op, bag, tx_id, block):
         audit.log("BAG_DISPATCHED", actor, "bag", bag.bag_id, {"tx": tx_id, "mls": bag.mls.code})
     elif op.function == "ReceiveBag":
         rec = ReceiptRecord.query.filter_by(bag_pk=bag.id).one()
-        rec.tx_id = tx_id
+        rec.tx_id, rec.received_at = tx_id, utcnow()
         audit.log("BAG_RECEIVED", actor, "bag", bag.bag_id, {"tx": tx_id, "fps": bag.fps.code})
         _ensure_reconciliation(bag)                       # receipt + reconciliation in the SAME commit
+    elif op.function == "AmendReceipt":
+        amendment = ReceiptAmendment.query.filter_by(request_id=op.request_id).one()
+        amendment.tx_id = tx_id
+        audit.log("FPS_RECEIPT_AMENDED", actor, "bag", bag.bag_id, {"tx": tx_id})
+        _refresh_reconciliation(bag)
     elif op.function == "RecordReconciliation":
         recon = ReconciliationRecord.query.filter_by(bag_pk=bag.id).one()
         recon.chain_status, recon.chain_tx_id = "CONFIRMED", tx_id
@@ -197,6 +221,10 @@ def _apply_failure(op, bag, error):
         DispatchRecord.query.filter_by(bag_pk=bag.id, tx_id=None).delete()
     elif op.function == "ReceiveBag":
         ReceiptRecord.query.filter_by(bag_pk=bag.id, tx_id=None).delete()
+    elif op.function == "AmendReceipt":
+        amendment = ReceiptAmendment.query.filter_by(request_id=op.request_id, tx_id=None).one_or_none()
+        if amendment is not None:
+            db.session.delete(amendment)
     audit.log("CHAIN_TX_FAILED", actor, "bag", bag.bag_id, {"function": op.function, "error": (error or "")[:300]})
 
 
@@ -226,10 +254,11 @@ def _settle(op_id, res: TxResult, bag_pk=None):
     return status
 
 
-def _chain_state(identity, bag_id):
+def _chain_state(bag_id):
     """On-chain bag record: dict, {} if the bag is not on the ledger, None if the ledger can't be asked."""
     try:
-        return get_ledger().evaluate(identity, "GetBagStatus", [bag_id])["result"] or {}
+        identity = current_app.config["FABRIC_WORKFLOW_IDENTITY"]
+        return get_ledger().evaluate(identity, "GetBagWorkflowState", [bag_id])["result"] or {}
     except LedgerError as e:
         return {} if "BAG_NOT_FOUND" in e.message else None
 
@@ -246,7 +275,7 @@ def _evidence(op, bag):
             return ("COMMITTED", op.tx_id, int(blk) if blk is not None else None)
         if st.get("state") == "INVALID":
             return ("FAILED", f"Transaction was rejected at commit ({st.get('code')}).")
-    chain = _chain_state(op.fabric_identity, bag.bag_id)   # the transaction id may be unknown (e.g. HTTP timeout)
+    chain = _chain_state(bag.bag_id)   # the transaction id may be unknown (e.g. HTTP timeout)
     if chain is None:
         return None
     if op.function == "RegisterBag" and chain.get("bagId") == bag.bag_id:
@@ -259,6 +288,10 @@ def _evidence(op, bag):
         rec = ReceiptRecord.query.filter_by(bag_pk=bag.id).first()
         if rec and chain.get("receiptCommitment") == rec.commitment:
             return ("COMMITTED", chain.get("receiptTxId"), None)
+    if op.function == "AmendReceipt":
+        amendment = ReceiptAmendment.query.filter_by(request_id=op.request_id).one_or_none()
+        if amendment and chain.get("receiptCommitment") == amendment.commitment:
+            return ("COMMITTED", chain.get("receiptCorrectionTxId"), None)
     if op.function == "RecordReconciliation":
         recon = ReconciliationRecord.query.filter_by(bag_pk=bag.id).first()
         onchain = chain.get("reconciliation")
@@ -300,6 +333,11 @@ def heal_bag(bag):
             bag = db.session.get(Bag, bag.id)
         if bag.status in (STATUS_IN_TRANSIT, STATUS_RECEIVED) and _ensure_reconciliation(bag) is not None:
             db.session.commit()
+        bag = db.session.get(Bag, bag.id)
+        amendment = access.latest_receipt_amendment(bag)
+        recon = ReconciliationRecord.query.filter_by(bag_pk=bag.id).first()
+        if amendment and recon and recon.chain_status != "CONFIRMED" and not open_ops(bag.id):
+            sync_reconciliation_to_chain(amendment.operator, bag.bag_id)
     except (LedgerError, IntegrityError):
         db.session.rollback()
 
@@ -515,7 +553,7 @@ def dispatch_bag(user, bag_id, weight_raw):
 # -------------------------------------------------------------------- receive
 def receive_bag(user, bag_id, weight_raw):
     """Returns (bag, outcome). The receipt and its reconciliation are saved in ONE commit once the
-    ledger confirms the receipt; the dispatch weight is never shown before that."""
+    ledger confirms the receipt; only auditors can view the comparison."""
     _require_operator(user, "fps")
     bag_id = normalize_bag_id(bag_id)
     weight = parse_weight(weight_raw)
@@ -550,6 +588,44 @@ def receive_bag(user, bag_id, weight_raw):
     return db.session.get(Bag, bag_pk), outcome
 
 
+def amend_receipt(user, bag_id, weight_raw):
+    """Append a corrected FPS weight during the fixed window; never overwrite the first entry."""
+    _require_operator(user, "fps")
+    bag_id = normalize_bag_id(bag_id)
+    weight = parse_weight(weight_raw)
+    _need_identity(user)
+    bag = _locked_bag(bag_id)
+    if bag.fps_id != user.fps_location_id:
+        raise _not_found(bag_id)
+    bag = _block_if_pending(bag_id)
+    receipt = ReceiptRecord.query.filter_by(bag_pk=bag.id).one_or_none()
+    if receipt is None or receipt.tx_id is None:
+        raise WorkflowError("A confirmed receipt is required before correcting its weight", 409, "RECEIPT_NOT_CONFIRMED")
+    if (utcnow() - receipt.received_at).total_seconds() >= FPS_RECEIPT_CORRECTION_MINUTES * 60:
+        raise WorkflowError("The 10-minute receipt correction window has expired", 409, "CORRECTION_WINDOW_EXPIRED")
+    if bag.status not in (STATUS_RECEIVED, STATUS_MATCHED, STATUS_FLAGGED):
+        raise WorkflowError(f"{bag_id} cannot be corrected in its current state", 409, "INVALID_STATE")
+    current = access.effective_receipt(bag)
+    if current.weight_kg == weight:
+        raise WorkflowError("The corrected weight must differ from the current receipt", 400, "UNCHANGED_WEIGHT")
+
+    salt, rid = new_salt(), new_request_id()
+    commit_hash = commitment(bag_id, weight, salt)
+    amendment = ReceiptAmendment(bag_pk=bag.id, weight_kg=weight, salt=salt, commitment=commit_hash,
+                                 operator_id=user.id, request_id=rid)
+    db.session.add(amendment)
+    db.session.flush()
+    op = _begin_op(user, bag.id, "AmendReceipt", rid)
+    op_id, bag_pk, identity = op.id, bag.id, user.fabric_identity
+    db.session.commit()
+
+    res = submit_tx(identity, "AmendReceipt", [bag_id, commit_hash, rid])
+    outcome = _finish(op_id, res, bag_pk)
+    if outcome == OUTCOME_CONFIRMED:
+        sync_reconciliation_to_chain(user, bag_id)
+    return db.session.get(Bag, bag_pk), outcome
+
+
 def recover_bag(bag):
     """Admin recovery: settle pending operations and (re)create a missing reconciliation.
     Returns the reconciliation row or None if the receipt is not confirmed on the ledger."""
@@ -573,7 +649,7 @@ def sync_reconciliation_to_chain(actor, bag_id) -> bool:
     bag = db.session.get(Bag, bag.id)
     if any(o.function == "RecordReconciliation" for o in open_ops(bag.id)):
         return False                                       # an earlier attempt is still unresolved: wait for the ledger
-    chain = _chain_state(actor.fabric_identity, bag_id)
+    chain = _chain_state(bag_id)
     onchain = (chain or {}).get("reconciliation")
     if onchain and onchain.get("result") == recon.status:  # already committed earlier (e.g. lost response)
         recon.chain_status, recon.chain_tx_id = "CONFIRMED", onchain.get("txId")
