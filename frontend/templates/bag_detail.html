@@ -83,7 +83,7 @@
     {% endif %}
 
     {# ---------------- final result ---------------- #}
-    {% if bag.reconciliation %}
+    {% if current_user.is_auditor and bag.reconciliation %}
     {% set r = bag.reconciliation %}
     <div class="result-panel {{ 'flagged' if r.status == 'FLAGGED' else 'matched' }} mb-3">
       <div class="d-flex justify-content-between flex-wrap gap-2">

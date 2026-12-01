@@ -239,11 +239,17 @@ def test_13_only_auditor_sees_reconciliation_report(app, clients, bag):
         assert view["status"] == "RECEIVED"
         assert "reconciliation" not in view
         page = clients[who].get(f"/b/{bag}").get_data(as_text=True)
-        assert "DISCREPANCY FLAGGED" not in page and "3.000" not in page
+        assert "Reconciliation result" not in page
+        assert "DISCREPANCY FLAGGED" not in page and "MATCHED" not in page
+        assert "MLS dispatch weight" not in page and "Difference" not in page and "Allowed tolerance" not in page
+        if who == "fps1":
+            assert "47.500 kg" in page
         assert clients[who].get(f"/api/audit/bags/{bag}/verify").status_code == 403
         assert clients[who].get(f"/api/audit/bags/{bag}/chain-history").status_code == 403
     assert "dispatch" not in clients["fps1"].get(f"/api/bags/{bag}").get_json()
     assert "dispatch" not in clients["admin"].get(f"/api/bags/{bag}").get_json()
+    auditor_page = clients["auditor"].get(f"/b/{bag}").get_data(as_text=True)
+    assert "Reconciliation result" in auditor_page and "DISCREPANCY FLAGGED" in auditor_page
     for who in ("admin", "mls1", "fps1"):
         assert clients[who].get("/reports/discrepancies").status_code == 403
     auditor = clients["auditor"].get(f"/api/bags/{bag}").get_json()
